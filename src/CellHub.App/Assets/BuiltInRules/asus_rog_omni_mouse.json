@@ -1,0 +1,42 @@
+{
+  "$schema": "./rule.schema.json",
+  "id": "rule.asus.rog.omni.mouse",
+  "name": "华硕 ROG OMNI 2.4G 鼠标",
+  "vendor": "ASUS ROG",
+  "description": "通过 ROG OMNI RECEIVER (0x0B05:0x1ACE, UsagePage 0xFF01) 发送 03 12 07 读取配对 ROG 鼠标的 2.4G 实时电量与充电状态。",
+  "version": "1.0.0",
+  "author": "CellHub",
+  "enabled": true,
+  "category": "Mouse",
+  "transport": "UsbReceiver24G",
+  "match": {
+    "vid": "0x0B05",
+    "pids": ["0x1ACE"],
+    "usagePage": "0xFF01",
+    "usage": "0x0001",
+    "minInputReportLength": 64,
+    "minOutputReportLength": 64
+  },
+  "protocol": {
+    "mode": "OutputRead",
+    "requestHex": "03 12 07",
+    "expectedResponsePrefixHex": "03 12 07 00",
+    "timeoutMs": 600
+  },
+  "components": [
+    {
+      "role": "Main",
+      "label": "鼠标电池",
+      "batteryByteIndex": 5,
+      "batteryBitMask": "0xFF",
+      "batteryBitShift": 0,
+      "scaleMax": 100,
+      "offset": 0,
+      "chargingByteIndex": 4,
+      "chargingBitMask": "0xFF",
+      "chargingBitShift": 0,
+      "chargingEquals": "0x01",
+      "fullEquals": "0x02"
+    }
+  ]
+}

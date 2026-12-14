@@ -1,0 +1,39 @@
+{
+  "$schema": "./rule.schema.json",
+  "id": "rule.sony.dualshock4.usb",
+  "name": "Sony DualShock 4 (USB)",
+  "vendor": "Sony",
+  "description": "读取通过 USB 连接的 PS4 DualShock 4 手柄电量与充电状态（Input Report 0x01）。",
+  "version": "1.0.0",
+  "author": "CellHub",
+  "enabled": true,
+  "category": "Gamepad",
+  "transport": "UsbWired",
+  "match": {
+    "vid": "0x054C",
+    "pids": ["0x05C4", "0x09CC"],
+    "usagePage": "0x0001",
+    "usage": "0x0005",
+    "minInputReportLength": 64
+  },
+  "protocol": {
+    "mode": "InputReadOnly",
+    "expectedResponsePrefixHex": "01",
+    "timeoutMs": 600
+  },
+  "components": [
+    {
+      "role": "Main",
+      "label": "手柄电池",
+      "batteryByteIndex": 30,
+      "batteryBitMask": "0x0F",
+      "batteryBitShift": 0,
+      "scaleMax": 10,
+      "offset": 0,
+      "chargingByteIndex": 30,
+      "chargingBitMask": "0x10",
+      "chargingBitShift": 4,
+      "chargingEquals": "0x01"
+    }
+  ]
+}

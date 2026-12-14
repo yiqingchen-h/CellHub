@@ -1,0 +1,42 @@
+{
+  "$schema": "./rule.schema.json",
+  "id": "rule.flydigi.v2.wireless",
+  "name": "飞智八爪鱼 5 / Flydigi V2 无线手柄",
+  "vendor": "Flydigi",
+  "description": "通过飞智私有 Vendor HID 接口 (UsagePage 0xFFA0) 读取八爪鱼 5 (Flydigi APEX5 Wireless) 等 V2 协议手柄的真实无线电量与充电状态。",
+  "version": "1.0.0",
+  "author": "CellHub",
+  "enabled": true,
+  "category": "Gamepad",
+  "transport": "UsbReceiver24G",
+  "match": {
+    "vid": "0x37D7",
+    "pids": ["0x2501"],
+    "usagePage": "0xFFA0",
+    "usage": "0x0001",
+    "minInputReportLength": 32,
+    "minOutputReportLength": 32
+  },
+  "protocol": {
+    "mode": "OutputRead",
+    "requestHex": "03 5A A5 01 02 00 00 00",
+    "expectedResponsePrefixHex": "04 5A A5 01",
+    "timeoutMs": 600
+  },
+  "components": [
+    {
+      "role": "Main",
+      "label": "手柄电池",
+      "batteryByteIndex": 12,
+      "batteryBitMask": "0x0F",
+      "batteryBitShift": 0,
+      "scaleMax": 5,
+      "offset": 0,
+      "chargingByteIndex": 12,
+      "chargingBitMask": "0xF0",
+      "chargingBitShift": 4,
+      "chargingEquals": "0x01",
+      "fullEquals": "0x02"
+    }
+  ]
+}

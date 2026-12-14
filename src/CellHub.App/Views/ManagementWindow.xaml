@@ -1,0 +1,796 @@
+<ui:FluentWindow x:Class="CellHub.App.Views.ManagementWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="CellHub 电芯中枢 · 管理中心"
+                 Width="1060"
+                 Height="720"
+                 MinWidth="900"
+                 MinHeight="600"
+                 WindowStartupLocation="CenterScreen"
+                 WindowBackdropType="None"
+                 Background="{DynamicResource M3SurfaceBrush}"
+                 ExtendsContentIntoTitleBar="True"
+                 Closing="OnWindowClosing">
+
+    <Grid Background="{DynamicResource M3SurfaceBrush}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="228" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ================= 左侧 Material 3 胶囊导航侧边栏 ================= -->
+        <Border Grid.Column="0"
+                Background="{DynamicResource M3SurfaceAltBrush}"
+                BorderBrush="{DynamicResource M3BorderBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="14,18,14,16">
+            <DockPanel LastChildFill="True">
+                <!-- 品牌标识 -->
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="6,8,6,26">
+                    <Border Width="38" Height="38" CornerRadius="19" Background="{DynamicResource M3PillActiveBgBrush}">
+                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                   Text="&#xEBA7;"
+                                   FontSize="17"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource M3PillActiveFgBrush}" />
+                    </Border>
+                    <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="CellHub"
+                                   FontSize="16"
+                                   FontWeight="Bold"
+                                   Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                        <TextBlock Text="电芯中枢 · V1.0"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- 底部状态提示胶囊 -->
+                <Border DockPanel.Dock="Bottom"
+                        Padding="12,10"
+                        CornerRadius="14"
+                        Background="{DynamicResource M3CardBrush}"
+                        BorderBrush="{DynamicResource M3BorderBrush}"
+                        BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock Text="状态"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource M3TextMutedBrush}" />
+                        <TextBlock Text="{Binding StatusMessage}"
+                                   FontSize="11.5"
+                                   Margin="0,3,0,0"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 4 个 Material 3 胶囊导航项 -->
+                <StackPanel>
+                    <RadioButton GroupName="M3MainNav"
+                                 Style="{StaticResource M3NavItemStyle}"
+                                 IsChecked="{Binding SelectedTabIndex, Converter={StaticResource IntEquals}, ConverterParameter=0, Mode=TwoWay}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE772;" FontSize="15" VerticalAlignment="Center" Margin="0,0,12,0" />
+                            <TextBlock Text="设备管理" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton GroupName="M3MainNav"
+                                 Style="{StaticResource M3NavItemStyle}"
+                                 IsChecked="{Binding SelectedTabIndex, Converter={StaticResource IntEquals}, ConverterParameter=1, Mode=TwoWay}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xEA86;" FontSize="15" VerticalAlignment="Center" Margin="0,0,12,0" />
+                            <TextBlock Text="扩展与规则" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton GroupName="M3MainNav"
+                                 Style="{StaticResource M3NavItemStyle}"
+                                 IsChecked="{Binding SelectedTabIndex, Converter={StaticResource IntEquals}, ConverterParameter=2, Mode=TwoWay}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE9D9;" FontSize="15" VerticalAlignment="Center" Margin="0,0,12,0" />
+                            <TextBlock Text="设备探针" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton GroupName="M3MainNav"
+                                 Style="{StaticResource M3NavItemStyle}"
+                                 IsChecked="{Binding SelectedTabIndex, Converter={StaticResource IntEquals}, ConverterParameter=3, Mode=TwoWay}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE713;" FontSize="15" VerticalAlignment="Center" Margin="0,0,12,0" />
+                            <TextBlock Text="常规设置" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- ================= 右侧主内容工作区 ================= -->
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- 极简原生标题栏（拖拽与最小化/最大化/关闭） -->
+            <ui:TitleBar Grid.Row="0"
+                         Height="38"
+                         ShowMaximize="True"
+                         ShowMinimize="True" />
+
+            <!-- ==================== 页面 0: 设备管理 ==================== -->
+            <Grid Grid.Row="1"
+                  Margin="24,6,24,20"
+                  Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=0}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,16">
+                    <TextBlock Text="设备管理" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                    <TextBlock Text="自定义外设别名、图标分类、独立低电量告警阈值，以及将三模设备的多个通道合并显示"
+                               FontSize="12.5" Margin="0,4,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                </StackPanel>
+
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.2*" />
+                        <ColumnDefinition Width="18" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 左列：现代大圆角设备通道卡片列表 -->
+                    <Border Grid.Column="0"
+                            CornerRadius="20"
+                            Padding="10"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <ListBox ItemsSource="{Binding AllDevices}"
+                                 SelectedItem="{Binding SelectedDevice, Mode=TwoWay}"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="4,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Border Grid.Column="0"
+                                                Width="36" Height="36" CornerRadius="18"
+                                                Margin="0,0,12,0"
+                                                Background="{DynamicResource M3IconContainerBrush}">
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                       Text="{Binding CategoryGlyph}"
+                                                       FontSize="16"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{Binding BatteryBrush}" />
+                                        </Border>
+
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding DisplayName}"
+                                                           FontSize="13.5"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                                <Border Margin="6,0,0,0" Padding="6,1" CornerRadius="8" Background="{DynamicResource M3PillBgBrush}">
+                                                    <TextBlock Text="{Binding TransportBadge}" FontSize="10" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                                </Border>
+                                                <TextBlock Text="{Binding GroupTag}"
+                                                           Foreground="#10B981"
+                                                           FontSize="10.5"
+                                                           FontWeight="Medium"
+                                                           Margin="6,0,0,0"
+                                                           VerticalAlignment="Center"
+                                                           Visibility="{Binding HasGroupTag, Converter={StaticResource BoolToVis}}" />
+                                                <TextBlock Text="已隐藏"
+                                                           Foreground="#F59E0B"
+                                                           FontSize="10.5"
+                                                           Margin="6,0,0,0"
+                                                           VerticalAlignment="Center"
+                                                           Visibility="{Binding IsHidden, Converter={StaticResource BoolToVis}}" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding StatusSubtitle}"
+                                                       FontSize="11.5"
+                                                       Margin="0,2,0,0"
+                                                       Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                        </StackPanel>
+
+                                        <TextBlock Grid.Column="2"
+                                                   Text="{Binding PercentageText}"
+                                                   FontSize="16"
+                                                   FontWeight="Bold"
+                                                   VerticalAlignment="Center"
+                                                   Margin="10,0,4,0"
+                                                   Foreground="{Binding BatteryBrush}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Border>
+
+                    <!-- 右列：大圆角单设备个性化卡片 -->
+                    <Border Grid.Column="2"
+                            CornerRadius="20"
+                            Padding="20"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <ScrollViewer Style="{StaticResource M3ThinScrollViewer}">
+                            <StackPanel>
+                                <TextBlock Text="设备个性化设置"
+                                           FontSize="15.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource M3TextPrimaryBrush}"
+                                           Margin="0,0,0,16" />
+
+                                <TextBlock Text="自定义显示名称（留空使用原始设备名）" FontSize="12" Foreground="{DynamicResource M3TextSecondaryBrush}" Margin="0,0,0,6" />
+                                <TextBox Text="{Binding EditCustomName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,14" />
+
+                                <TextBlock Text="设备分类图标" FontSize="12" Foreground="{DynamicResource M3TextSecondaryBrush}" Margin="0,0,0,6" />
+                                <ComboBox ItemsSource="{Binding AllCategories}"
+                                          SelectedItem="{Binding EditCategory, Mode=TwoWay}"
+                                          Margin="0,0,0,14" />
+
+                                <TextBlock Text="三模合并设备组（相同组名在托盘合并为一张卡片，留空按型号自动合并）"
+                                           FontSize="12"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource M3TextSecondaryBrush}"
+                                           Margin="0,0,0,6" />
+                                <ComboBox ItemsSource="{Binding SuggestedGroupNames}"
+                                          Text="{Binding EditDeviceGroupId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                          IsEditable="True"
+                                          Margin="0,0,0,14" />
+
+                                <TextBlock Text="独立低电量阈值（1~99，留空跟随全局设置）" FontSize="12" Foreground="{DynamicResource M3TextSecondaryBrush}" Margin="0,0,0,6" />
+                                <TextBox Text="{Binding EditThresholdText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,16" />
+
+                                <!-- Material 3 现代滑动开关行 -->
+                                <Grid Margin="0,0,0,10">
+                                    <TextBlock Text="在快捷面板置顶" VerticalAlignment="Center" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <ui:ToggleSwitch HorizontalAlignment="Right" IsChecked="{Binding EditIsPinned, Mode=TwoWay}" />
+                                </Grid>
+                                <Grid Margin="0,0,0,10">
+                                    <TextBlock Text="在快捷面板隐藏此设备" VerticalAlignment="Center" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <ui:ToggleSwitch HorizontalAlignment="Right" IsChecked="{Binding EditIsHidden, Mode=TwoWay}" />
+                                </Grid>
+                                <Grid Margin="0,0,0,20">
+                                    <TextBlock Text="静音低电量通知" VerticalAlignment="Center" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <ui:ToggleSwitch HorizontalAlignment="Right" IsChecked="{Binding EditMuteNotification, Mode=TwoWay}" />
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="保存设置"
+                                            Style="{StaticResource M3FilledPillButton}"
+                                            Margin="0,0,10,0"
+                                            Command="{Binding SaveSelectedDevicePreferenceCommand}" />
+                                    <Button Content="清除记录"
+                                            Style="{StaticResource M3DangerPillButton}"
+                                            Command="{Binding DeleteSelectedDeviceCommand}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== 页面 1: 扩展与规则 ==================== -->
+            <Grid Grid.Row="1"
+                  Margin="24,6,24,20"
+                  Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=1}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="1.35*" />
+                    <RowDefinition Height="14" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                    <TextBlock Text="扩展与规则" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                    <TextBlock Text="统一管理内置硬件驱动、L1 声明式 JSON 规则与 L2 JS/.NET 热加载插件"
+                               FontSize="12.5" Margin="0,4,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                </StackPanel>
+
+                <!-- 顶部胶囊工具条 -->
+                <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,14">
+                    <Button Content="热重载全部规则与插件"
+                            Style="{StaticResource M3FilledPillButton}"
+                            Margin="0,0,10,0"
+                            Command="{Binding ReloadExtensionsCommand}" />
+                    <Button Content="打开 rules/ 目录 (JSON)"
+                            Style="{StaticResource M3TonalPillButton}"
+                            Margin="0,0,10,0"
+                            Command="{Binding OpenDirectoryCommand}"
+                            CommandParameter="{Binding RulesDirectory}" />
+                    <Button Content="打开 plugins/ 目录 (JS / DLL)"
+                            Style="{StaticResource M3TonalPillButton}"
+                            Command="{Binding OpenDirectoryCommand}"
+                            CommandParameter="{Binding PluginsDirectory}" />
+                </StackPanel>
+
+                <!-- 现代卡片式扩展清单（彻底替代古老灰白 DataGrid） -->
+                <Border Grid.Row="2"
+                        CornerRadius="20"
+                        Padding="12"
+                        Background="{DynamicResource M3CardBrush}"
+                        BorderBrush="{DynamicResource M3BorderBrush}"
+                        BorderThickness="1">
+                    <ScrollViewer Style="{StaticResource M3ThinScrollViewer}">
+                        <ItemsControl ItemsSource="{Binding ExtensionItems}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Padding="12,10"
+                                            Margin="0,0,0,6"
+                                            CornerRadius="14"
+                                            Background="{DynamicResource M3SurfaceBrush}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <ui:ToggleSwitch Grid.Column="0"
+                                                             VerticalAlignment="Center"
+                                                             Margin="0,0,12,0"
+                                                             IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                             Command="{Binding DataContext.ToggleExtensionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                             CommandParameter="{Binding}" />
+
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               FontSize="13.5"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                                    <Border Margin="8,0,0,0" Padding="7,1" CornerRadius="9" Background="{DynamicResource M3PillBgBrush}">
+                                                        <TextBlock Text="{Binding KindLabel}" FontSize="10.5" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding Version, StringFormat=v{0}}"
+                                                               FontSize="11"
+                                                               Margin="8,0,0,0"
+                                                               VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource M3TextMutedBrush}" />
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding Description}"
+                                                           FontSize="11.5"
+                                                           Margin="0,3,0,0"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                            </StackPanel>
+
+                                            <Border Grid.Column="2"
+                                                    Padding="10,4"
+                                                    CornerRadius="12"
+                                                    VerticalAlignment="Center"
+                                                    Margin="12,0,0,0"
+                                                    Background="{DynamicResource M3CardBrush}">
+                                                <TextBlock Text="{Binding StatusText}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
+
+                <!-- 底部扩展诊断日志大圆角卡片 -->
+                <Border Grid.Row="4"
+                        CornerRadius="20"
+                        Padding="14,12"
+                        Background="{DynamicResource M3CardBrush}"
+                        BorderBrush="{DynamicResource M3BorderBrush}"
+                        BorderThickness="1">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top"
+                                   Text="运行与热重载诊断日志"
+                                   FontSize="13"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource M3TextPrimaryBrush}"
+                                   Margin="0,0,0,8" />
+                        <ListView ItemsSource="{Binding ExtensionLogs}"
+                                  Background="Transparent"
+                                  BorderThickness="0"
+                                  FontFamily="Consolas"
+                                  FontSize="11.5">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="68" />
+                                            <ColumnDefinition Width="52" />
+                                            <ColumnDefinition Width="170" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding TimestampUtc, StringFormat=HH:mm:ss}" Foreground="{DynamicResource M3TextMutedBrush}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Level}" FontWeight="SemiBold" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding SourceId}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Message}" TextWrapping="Wrap" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ==================== 页面 2: 设备探针 ==================== -->
+            <Grid Grid.Row="1"
+                  Margin="24,6,24,20"
+                  Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=2}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="1.15*" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                    <TextBlock Text="设备探针与规则助手" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                    <TextBlock Text="枚举本机所有 USB HID 与蓝牙接口、手工测试私有报文并一键生成 L1 JSON 规则"
+                               FontSize="12.5" Margin="0,4,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                </StackPanel>
+
+                <!-- 顶部扫描与过滤栏 -->
+                <Grid Grid.Row="1" Margin="0,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal">
+                        <Button Content="扫描本机 HID 与蓝牙"
+                                Style="{StaticResource M3FilledPillButton}"
+                                Margin="0,0,12,0"
+                                IsEnabled="{Binding IsProbing, Converter={StaticResource InverseBool}}"
+                                Command="{Binding ScanHardwareProbeCommand}" />
+                        <TextBox Width="190"
+                                 Margin="0,0,14,0"
+                                 Text="{Binding ProbeFilterText, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="按产品名、厂商或 VID/PID 过滤" />
+                        <ui:ToggleSwitch Content="精简模式（仅外设私有通道并去重）"
+                                         IsChecked="{Binding ProbeOnlyVendorPeripherals, Mode=TwoWay}"
+                                         VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding ProbeCountSummary}"
+                               FontSize="11.5"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                </Grid>
+
+                <!-- 上半部：HID 与蓝牙卡片容器 -->
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.65*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0"
+                            CornerRadius="18"
+                            Padding="8"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <ListView ItemsSource="{Binding HidDevices}"
+                                  SelectedItem="{Binding SelectedHidDevice, Mode=TwoWay}"
+                                  SelectionMode="Single"
+                                  Background="Transparent"
+                                  BorderThickness="0">
+                            <ListView.View>
+                                <GridView>
+                                    <GridViewColumn Header="VID" DisplayMemberBinding="{Binding VendorIdHex}" Width="64" />
+                                    <GridViewColumn Header="PID" DisplayMemberBinding="{Binding ProductIdHex}" Width="64" />
+                                    <GridViewColumn Header="UsagePage" DisplayMemberBinding="{Binding UsagePageHex}" Width="74" />
+                                    <GridViewColumn Header="产品名称" DisplayMemberBinding="{Binding ProductName}" Width="168" />
+                                    <GridViewColumn Header="In/Out/Feat" Width="76">
+                                        <GridViewColumn.DisplayMemberBinding>
+                                            <MultiBinding StringFormat="{}{0}/{1}/{2}">
+                                                <Binding Path="MaxInputReportLength" />
+                                                <Binding Path="MaxOutputReportLength" />
+                                                <Binding Path="MaxFeatureReportLength" />
+                                            </MultiBinding>
+                                        </GridViewColumn.DisplayMemberBinding>
+                                    </GridViewColumn>
+                                </GridView>
+                            </ListView.View>
+                        </ListView>
+                    </Border>
+
+                    <Border Grid.Column="2"
+                            CornerRadius="18"
+                            Padding="8"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <ListView ItemsSource="{Binding BluetoothDevices}"
+                                  SelectedItem="{Binding SelectedBluetoothDevice, Mode=TwoWay}"
+                                  SelectionMode="Single"
+                                  Background="Transparent"
+                                  BorderThickness="0">
+                            <ListView.View>
+                                <GridView>
+                                    <GridViewColumn Header="蓝牙设备（自动监控）" DisplayMemberBinding="{Binding Name}" Width="135" />
+                                    <GridViewColumn Header="电量" DisplayMemberBinding="{Binding BatteryPercentage}" Width="44" />
+                                    <GridViewColumn Header="通道" DisplayMemberBinding="{Binding Channel}" Width="105" />
+                                </GridView>
+                            </ListView.View>
+                        </ListView>
+                    </Border>
+                </Grid>
+
+                <!-- 已选中 HID 提示胶囊条 -->
+                <Border Grid.Row="3"
+                        Margin="0,10,0,10"
+                        Padding="14,8"
+                        CornerRadius="14"
+                        Background="{DynamicResource M3PillBgBrush}">
+                    <TextBlock Text="{Binding SelectedHidSummary}"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                </Border>
+
+                <!-- 下半部：发包探测与 JSON 规则草稿 -->
+                <Grid Grid.Row="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0"
+                            CornerRadius="18"
+                            Padding="12"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <DockPanel>
+                            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <ComboBox ItemsSource="{Binding ProbeModes}"
+                                          SelectedItem="{Binding ProbeMode, Mode=TwoWay}"
+                                          Width="130"
+                                          Margin="0,0,6,4" />
+                                <TextBox Text="{Binding ProbeHexPayload, UpdateSourceTrigger=PropertyChanged}"
+                                         Width="128"
+                                         Margin="0,0,6,4"
+                                         ToolTip="十六进制报文（空格分隔，首字节为 Report ID）" />
+                                <TextBox Text="{Binding ProbeTimeoutMs, UpdateSourceTrigger=PropertyChanged}"
+                                         Width="54"
+                                         Margin="0,0,6,4"
+                                         ToolTip="超时(ms)" />
+                                <Button Content="发送探测"
+                                        Style="{StaticResource M3FilledPillButton}"
+                                        Padding="12,6"
+                                        FontSize="12"
+                                        Margin="0,0,0,4"
+                                        Command="{Binding SendHidProbeCommand}" />
+                            </WrapPanel>
+                            <TextBox Text="{Binding ProbeOutputText, Mode=OneWay}"
+                                     IsReadOnly="True"
+                                     AcceptsReturn="True"
+                                     TextWrapping="Wrap"
+                                     FontFamily="Consolas"
+                                     FontSize="11.5"
+                                     VerticalScrollBarVisibility="Auto" />
+                        </DockPanel>
+                    </Border>
+
+                    <Border Grid.Column="2"
+                            CornerRadius="18"
+                            Padding="12"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button Content="生成规则草稿"
+                                        Style="{StaticResource M3TonalPillButton}"
+                                        Margin="0,0,8,0"
+                                        Command="{Binding GenerateDraftRuleCommand}" />
+                                <Button Content="保存并热重载"
+                                        Style="{StaticResource M3FilledPillButton}"
+                                        Padding="14,6"
+                                        FontSize="12"
+                                        Command="{Binding SaveDraftRuleToDirectoryCommand}" />
+                            </StackPanel>
+                            <TextBox Text="{Binding GeneratedRuleDraft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                     AcceptsReturn="True"
+                                     TextWrapping="NoWrap"
+                                     FontFamily="Consolas"
+                                     FontSize="11.5"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Auto" />
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== 页面 3: 常规设置 ==================== -->
+            <ScrollViewer Grid.Row="1"
+                          Style="{StaticResource M3ThinScrollViewer}"
+                          Padding="28,8,28,28"
+                          Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=3}">
+                <StackPanel HorizontalAlignment="Stretch" MaxWidth="920">
+                    <TextBlock Text="常规设置" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                    <TextBlock Text="调整托盘数字显示、主题外观、低电量提醒与后台自动轮询节奏"
+                               FontSize="12.5" Margin="0,4,0,20" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+
+                    <!-- 设置卡片 1：外观与托盘 -->
+                    <Border CornerRadius="20"
+                            Padding="24,20"
+                            Margin="0,0,0,16"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <StackPanel>
+                            <TextBlock Text="外观与系统托盘" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource M3TextPrimaryBrush}" Margin="0,0,0,16" />
+
+                            <Grid Margin="0,0,0,16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="随 Windows 开机静默自启" FontSize="13.5" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <TextBlock Text="以普通用户权限静默启动到系统托盘，不弹 UAC 提权提示" FontSize="12" Margin="0,2,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                </StackPanel>
+                                <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="快捷弹窗保留休眠 / 离线设备折叠区" FontSize="13.5" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <TextBlock Text="关闭后快捷面板仅展示当前在线外设，历史记录保留在设备管理中" FontSize="12" Margin="0,2,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                </StackPanel>
+                                <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsChecked="{Binding ShowOfflineDevicesInFlyout, Mode=TwoWay}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="260" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="系统托盘图标展示模式" FontSize="13.5" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <TextBlock Text="DefaultIcon 默认电池 / LowestBatteryNumber 最低电量数字 / PinnedDeviceNumber 钉选设备" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                </StackPanel>
+                                <ComboBox Grid.Column="1"
+                                          VerticalAlignment="Center"
+                                          ItemsSource="{Binding TrayDisplayModes}"
+                                          SelectedItem="{Binding TrayDisplayMode, Mode=TwoWay}" />
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="260" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="界面主题" FontSize="13.5" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <TextBlock Text="System 自动跟随 Windows 浅色 / 深色模式切换" FontSize="12" Margin="0,2,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                </StackPanel>
+                                <ComboBox Grid.Column="1"
+                                          VerticalAlignment="Center"
+                                          ItemsSource="{Binding ThemeOptions}"
+                                          SelectedItem="{Binding SelectedTheme, Mode=TwoWay}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 设置卡片 2：低电量提醒与刷新频率 -->
+                    <Border CornerRadius="20"
+                            Padding="24,20"
+                            Margin="0,0,0,16"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <StackPanel>
+                            <TextBlock Text="提醒与刷新频率" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource M3TextPrimaryBrush}" Margin="0,0,0,16" />
+
+                            <Grid Margin="0,0,0,16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="启用 Windows 原生低电量通知" FontSize="13.5" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <TextBlock Text="外设电量低于阈值且未在充电时，推送系统操作中心通知" FontSize="12" Margin="0,2,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                </StackPanel>
+                                <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsChecked="{Binding EnableLowBatteryNotifications, Mode=TwoWay}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="160" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="全局默认低电量阈值（%）" FontSize="13.5" VerticalAlignment="Center" Margin="0,0,24,0" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                <TextBox Grid.Column="1" Text="{Binding GlobalLowBatteryThreshold, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="160" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="同设备重复通知最小冷却时间（分钟）" FontSize="13.5" VerticalAlignment="Center" Margin="0,0,24,0" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                <TextBox Grid.Column="1" Text="{Binding NotificationCooldownMinutes, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="160" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="后台自动轮询间隔（秒）" FontSize="13.5" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <TextBlock Text="支持 10 ~ 3600 秒，保存后立即按新频率生效" FontSize="12" Margin="0,2,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                </StackPanel>
+                                <TextBox Grid.Column="1" VerticalAlignment="Center" Text="{Binding PollingIntervalSeconds, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="160" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,24,0">
+                                    <TextBlock Text="AirPods / BLE 广播最小信号强度（dBm）" FontSize="13.5" Foreground="{DynamicResource M3TextPrimaryBrush}" />
+                                    <TextBlock Text="过滤距离较远的邻近设备广播，默认 -75 dBm" FontSize="12" Margin="0,2,0,0" Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                                </StackPanel>
+                                <TextBox Grid.Column="1" VerticalAlignment="Center" Text="{Binding BleBroadcastMinRssi, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 设置卡片 3：便携目录与保存 -->
+                    <Border CornerRadius="20"
+                            Padding="24,16"
+                            Background="{DynamicResource M3CardBrush}"
+                            BorderBrush="{DynamicResource M3BorderBrush}"
+                            BorderThickness="1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding DataDirectoryInfo}"
+                                       FontSize="12"
+                                       VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       Margin="0,0,20,0"
+                                       Foreground="{DynamicResource M3TextSecondaryBrush}" />
+                            <Button Grid.Column="1"
+                                    Content="保存全部设置"
+                                    Padding="22,9"
+                                    Style="{StaticResource M3FilledPillButton}"
+                                    Command="{Binding SaveGlobalSettingsCommand}" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>

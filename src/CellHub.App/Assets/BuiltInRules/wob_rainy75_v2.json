@@ -1,0 +1,40 @@
+{
+  "$schema": "./rule.schema.json",
+  "id": "rule.wob.rainy75v2",
+  "name": "WOB 雨75 V2 (Rainy75 V2)",
+  "vendor": "WOB LAB",
+  "description": "监听 WOB 雨75 V2 (2.4G PID 0x3071 / 有线 PID 0x3075) Raw HID 0xFF60:0061 通道周期性上报的 00 BE BB 被动电量帧。",
+  "version": "1.0.0",
+  "author": "CellHub",
+  "enabled": true,
+  "category": "Keyboard",
+  "transport": "UsbReceiver24G",
+  "match": {
+    "vid": "0x36B0",
+    "pids": ["0x3071", "0x3075"],
+    "usagePage": "0xFF60",
+    "usage": "0x0061",
+    "minInputReportLength": 32
+  },
+  "protocol": {
+    "mode": "InputReadOnly",
+    "expectedResponsePrefixHex": "00 BE BB",
+    "timeoutMs": 6500
+  },
+  "components": [
+    {
+      "role": "Main",
+      "label": "键盘电池",
+      "batteryByteIndex": 4,
+      "batteryBitMask": "0xFF",
+      "batteryBitShift": 0,
+      "scaleMax": 100,
+      "offset": 0,
+      "chargingByteIndex": 5,
+      "chargingBitMask": "0xFF",
+      "chargingBitShift": 0,
+      "chargingEquals": "0x01",
+      "fullEquals": "0x02"
+    }
+  ]
+}

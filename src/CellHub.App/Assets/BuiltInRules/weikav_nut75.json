@@ -1,0 +1,37 @@
+{
+  "$schema": "./rule.schema.json",
+  "id": "rule.weikav.nut75",
+  "name": "唯咖 NUT75 (Weikav NUT75)",
+  "vendor": "Weikav",
+  "description": "通过 HFD/Sonix Raw HID 0xFF60:0061 通道发送 AA 10 30 查询唯咖 NUT75 2.4G 实时电量百分比。",
+  "version": "1.0.0",
+  "author": "CellHub",
+  "enabled": true,
+  "category": "Keyboard",
+  "transport": "UsbReceiver24G",
+  "match": {
+    "vid": "0x0C45",
+    "pids": ["0xFEF9"],
+    "usagePage": "0xFF60",
+    "usage": "0x0061",
+    "minInputReportLength": 64,
+    "minOutputReportLength": 64
+  },
+  "protocol": {
+    "mode": "OutputRead",
+    "requestHex": "00 AA 10 30 00 00 00 01",
+    "expectedResponsePrefixHex": "00 55 10 30",
+    "timeoutMs": 800
+  },
+  "components": [
+    {
+      "role": "Main",
+      "label": "键盘电池",
+      "batteryByteIndex": 26,
+      "batteryBitMask": "0xFF",
+      "batteryBitShift": 0,
+      "scaleMax": 100,
+      "offset": 0
+    }
+  ]
+}
