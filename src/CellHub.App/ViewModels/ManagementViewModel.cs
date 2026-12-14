@@ -69,6 +69,10 @@ public sealed partial class ManagementViewModel : ObservableObject
     private readonly IDeviceProbeService _probe;
     private readonly IStorageService _storage;
     private readonly AppPaths _paths;
+    private int _deviceRefreshQueued;
+    private int _extRefreshQueued;
+    private CancellationTokenSource? _analyticsCts;
+    private bool _suppressAnalyticsAutoLoad;
 
     #region 导航与状态
 
@@ -271,12 +275,40 @@ public sealed partial class ManagementViewModel : ObservableObject
         _storage = storage;
         _paths = paths;
 
-        _registry.DevicesChanged += (_, _) => System.Windows.Application.Current?.Dispatcher.Invoke(RefreshDeviceList);
-        _extensions.ExtensionsChanged += (_, _) => System.Windows.Application.Current?.Dispatcher.Invoke(RefreshExtensionsList);
+        _registry.DevicesChanged += (_, _) => ScheduleDeviceRefresh();
+        _extensions.ExtensionsChanged += (_, _) => ScheduleExtensionsRefresh();
 
         LoadSettingsIntoForm();
         RefreshDeviceList();
         RefreshExtensionsList();
+    }
+
+    private void ScheduleDeviceRefresh()
+    {
+        if (Interlocked.Exchange(ref _deviceRefreshQueued, 1) != 0)
+        {
+            return;
+        }
+
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref _deviceRefreshQueued, 0);
+            RefreshDeviceList();
+        });
+    }
+
+    private void ScheduleExtensionsRefresh()
+    {
+        if (Interlocked.Exchange(ref _extRefreshQueued, 1) != 0)
+        {
+            return;
+        }
+
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref _extRefreshQueued, 0);
+            RefreshExtensionsList();
+        });
     }
 
     partial void OnSelectedDeviceChanged(DeviceCardViewModel? value)
@@ -314,7 +346,7 @@ public sealed partial class ManagementViewModel : ObservableObject
         }
 
         // 切到“电量分析”页时加载当前选中设备的历史曲线与统计
-        if (value == 4)
+        if (value == 4 && !_suppressAnalyticsAutoLoad)
         {
             _ = LoadAnalyticsAsync();
         }
@@ -322,7 +354,7 @@ public sealed partial class ManagementViewModel : ObservableObject
 
     partial void OnSelectedAnalyticsDeviceChanged(AnalyticsDeviceOption? value)
     {
-        if (SelectedTabIndex == 4 && value is not null)
+        if (SelectedTabIndex == 4 && value is not null && !_suppressAnalyticsAutoLoad)
         {
             _ = LoadAnalyticsAsync();
         }
@@ -330,7 +362,7 @@ public sealed partial class ManagementViewModel : ObservableObject
 
     partial void OnSelectedAnalyticsRangeChanged(BatteryChartRange value)
     {
-        if (SelectedTabIndex == 4)
+        if (SelectedTabIndex == 4 && !_suppressAnalyticsAutoLoad)
         {
             _ = LoadAnalyticsAsync();
         }
@@ -400,31 +432,48 @@ public sealed partial class ManagementViewModel : ObservableObject
             SelectedDevice = AllDevices.FirstOrDefault(d => d.DeviceId == currentSelectedId);
         }
 
-        // 同步刷新电量分析页的逻辑合并设备列表
+        // 同步刷新电量分析页的逻辑合并设备列表（刷新列表本身不触发高频查库，仅保持选中项）
         var currentGroupKey = SelectedAnalyticsDevice?.GroupKey;
         var mergedGroups = DeviceGroupingHelper.MergeDevices(_registry.Devices.Where(d => !d.Preference.IsHidden));
-        AnalyticsDevices.Clear();
-        foreach (var g in mergedGroups)
+        _suppressAnalyticsAutoLoad = true;
+        try
         {
-            AnalyticsDevices.Add(new AnalyticsDeviceOption { Group = g });
-        }
+            AnalyticsDevices.Clear();
+            foreach (var g in mergedGroups)
+            {
+                AnalyticsDevices.Add(new AnalyticsDeviceOption { Group = g });
+            }
 
-        SelectedAnalyticsDevice = (!string.IsNullOrWhiteSpace(currentGroupKey)
-                ? AnalyticsDevices.FirstOrDefault(a => string.Equals(a.GroupKey, currentGroupKey, StringComparison.OrdinalIgnoreCase))
-                : null)
-            ?? AnalyticsDevices.FirstOrDefault();
+            SelectedAnalyticsDevice = (!string.IsNullOrWhiteSpace(currentGroupKey)
+                    ? AnalyticsDevices.FirstOrDefault(a => string.Equals(a.GroupKey, currentGroupKey, StringComparison.OrdinalIgnoreCase))
+                    : null)
+                ?? AnalyticsDevices.FirstOrDefault();
+        }
+        finally
+        {
+            _suppressAnalyticsAutoLoad = false;
+        }
     }
 
     public void SelectAnalyticsGroupAndOpen(string groupKey)
     {
-        var match = AnalyticsDevices.FirstOrDefault(a => string.Equals(a.GroupKey, groupKey, StringComparison.OrdinalIgnoreCase))
-            ?? AnalyticsDevices.FirstOrDefault();
-        if (match is not null)
+        _suppressAnalyticsAutoLoad = true;
+        try
         {
-            SelectedAnalyticsDevice = match;
+            var match = AnalyticsDevices.FirstOrDefault(a => string.Equals(a.GroupKey, groupKey, StringComparison.OrdinalIgnoreCase))
+                ?? AnalyticsDevices.FirstOrDefault();
+            if (match is not null)
+            {
+                SelectedAnalyticsDevice = match;
+            }
+
+            SelectedTabIndex = 4;
+        }
+        finally
+        {
+            _suppressAnalyticsAutoLoad = false;
         }
 
-        SelectedTabIndex = 4;
         _ = LoadAnalyticsAsync();
     }
 
@@ -454,11 +503,21 @@ public sealed partial class ManagementViewModel : ObservableObject
 
         if (SelectedAnalyticsDevice is null)
         {
+            _suppressAnalyticsAutoLoad = true;
             SelectedAnalyticsDevice = option;
+            _suppressAnalyticsAutoLoad = false;
         }
 
+        // 取消前一次尚未完成的分析查询，防止快速切换引发叠加卡顿
+        _analyticsCts?.Cancel();
+        _analyticsCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _analyticsCts = cts;
+        var ct = cts.Token;
+
+        var range = SelectedAnalyticsRange;
         var now = DateTimeOffset.UtcNow;
-        var rangeSpan = SelectedAnalyticsRange switch
+        var rangeSpan = range switch
         {
             BatteryChartRange.Last7Days => TimeSpan.FromDays(7),
             BatteryChartRange.Last30Days => TimeSpan.FromDays(30),
@@ -466,32 +525,55 @@ public sealed partial class ManagementViewModel : ObservableObject
         };
 
         var memberIds = option.Group.Members.Select(m => m.DeviceId).ToList();
-        var rangePoints = await _storage.QueryHistoryAsync(memberIds, now - rangeSpan);
-        // 续航估算始终使用至少近 7 天的活跃历史点以保证稳定
-        var estimatePoints = SelectedAnalyticsRange == BatteryChartRange.Last24Hours
-            ? await _storage.QueryHistoryAsync(memberIds, now.AddDays(-7))
-            : rangePoints;
-
         var primary = option.Group.Primary;
-        var summary = BatteryAnalyticsCalculator.Analyze(estimatePoints, primary.PrimaryPercentage, primary.IsCharging, now);
-        var rangeSummary = BatteryAnalyticsCalculator.Analyze(rangePoints, primary.PrimaryPercentage, primary.IsCharging, now);
+        var primaryPct = primary.PrimaryPercentage;
+        var isCharging = primary.IsCharging;
+        var lowThreshold = primary.Preference.LowBatteryThreshold ?? _registry.Settings.GlobalLowBatteryThreshold;
 
-        AnalyticsHistoryPoints = rangePoints;
-        AnalyticsLowThreshold = primary.Preference.LowBatteryThreshold ?? _registry.Settings.GlobalLowBatteryThreshold;
-        AnalyticsEstimateTitle = summary.IsChargingEstimate ? "预估充满时间" : "预估剩余续航";
-        AnalyticsEstimateValue = summary.EstimateDisplayText;
-        AnalyticsDrainRateText = summary.AverageDrainRatePerHour.HasValue
-            ? $"{summary.AverageDrainRatePerHour.Value:F1}% / 小时"
-            : "样本积累中";
+        try
+        {
+            var computed = await Task.Run(async () =>
+            {
+                var rangePoints = await _storage.QueryHistoryAsync(memberIds, now - rangeSpan, ct).ConfigureAwait(false);
+                var estimatePoints = range == BatteryChartRange.Last24Hours
+                    ? await _storage.QueryHistoryAsync(memberIds, now.AddDays(-7), ct).ConfigureAwait(false)
+                    : rangePoints;
 
-        var fullUtc = rangeSummary.LastFullChargeUtc ?? summary.LastFullChargeUtc;
-        AnalyticsLastFullText = fullUtc.HasValue
-            ? FormatRelativeAgo(fullUtc.Value)
-            : "近期未满电";
+                var summary = BatteryAnalyticsCalculator.Analyze(estimatePoints, primaryPct, isCharging, now);
+                var rangeSummary = BatteryAnalyticsCalculator.Analyze(rangePoints, primaryPct, isCharging, now);
+                return (rangePoints, summary, rangeSummary);
+            }, ct);
 
-        var minStr = rangeSummary.LowestPercentageInRange.HasValue ? $"{rangeSummary.LowestPercentageInRange.Value}%" : "--";
-        AnalyticsCyclesAndMinText = $"{rangeSummary.ChargeCycleCount} 次 · 最低 {minStr}";
-        AnalyticsSampleCaption = $"{option.DisplayName} · 当前时间范围内共记录 {rangePoints.Count} 个历史采样点（悬停曲线可查看精确时刻）";
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            AnalyticsHistoryPoints = computed.rangePoints;
+            AnalyticsLowThreshold = lowThreshold;
+            AnalyticsEstimateTitle = computed.summary.IsChargingEstimate ? "预估充满时间" : "预估剩余续航";
+            AnalyticsEstimateValue = computed.summary.EstimateDisplayText;
+            AnalyticsDrainRateText = computed.summary.AverageDrainRatePerHour.HasValue
+                ? $"{computed.summary.AverageDrainRatePerHour.Value:F1}% / 小时"
+                : "样本积累中";
+
+            var fullUtc = computed.rangeSummary.LastFullChargeUtc ?? computed.summary.LastFullChargeUtc;
+            AnalyticsLastFullText = fullUtc.HasValue
+                ? FormatRelativeAgo(fullUtc.Value)
+                : "近期未满电";
+
+            var minStr = computed.rangeSummary.LowestPercentageInRange.HasValue ? $"{computed.rangeSummary.LowestPercentageInRange.Value}%" : "--";
+            AnalyticsCyclesAndMinText = $"{computed.rangeSummary.ChargeCycleCount} 次 · 最低 {minStr}";
+            AnalyticsSampleCaption = $"{option.DisplayName} · 当前时间范围内共记录 {computed.rangePoints.Count} 个历史采样点（悬停曲线可查看精确时刻）";
+        }
+        catch (OperationCanceledException)
+        {
+            // 被新请求取消，静默忽略
+        }
+        catch (Exception ex)
+        {
+            AnalyticsSampleCaption = $"加载历史电量失败：{ex.Message}";
+        }
     }
 
     private static string FormatRelativeAgo(DateTimeOffset utc)

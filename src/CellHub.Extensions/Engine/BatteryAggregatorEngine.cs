@@ -25,6 +25,7 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
     // 满电防误报状态机：仅记录在当前运行会话中确实观测到“电量 <= 94% 且处于充电中”的设备
     private readonly ConcurrentDictionary<string, byte> _observedChargingBelowFull = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _pollGate = new(1, 1);
+    private readonly SemaphoreSlim _pushRebindGate = new(1, 1);
 
     private readonly List<IDeviceBatteryProvider> _subscribedPushProviders = new();
     private CancellationTokenSource? _loopCts;
@@ -62,28 +63,29 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        await _storage.InitializeAsync(cancellationToken);
-        Settings = await _storage.LoadSettingsAsync(cancellationToken);
+        await _storage.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        Settings = await _storage.LoadSettingsAsync(cancellationToken).ConfigureAwait(false);
 
         // 预加载全部持久化偏好（即使新设备首次上线也能立刻应用已有的别名与三模合并分组）
-        var savedPrefs = await _storage.LoadAllPreferencesAsync(cancellationToken);
+        var savedPrefs = await _storage.LoadAllPreferencesAsync(cancellationToken).ConfigureAwait(false);
         foreach (var kv in savedPrefs)
         {
             _savedPreferences[kv.Key] = kv.Value;
         }
 
         // 先恢复历史记住的设备（初始标记离线，待首次轮询点亮在线设备）
-        var savedDevices = await _storage.LoadAllDevicesAsync(cancellationToken);
+        var savedDevices = await _storage.LoadAllDevicesAsync(cancellationToken).ConfigureAwait(false);
         foreach (var dev in savedDevices)
         {
             _devices[dev.DeviceId] = dev;
         }
 
-        await _storage.PruneStaleDevicesAsync(Settings.OfflineRetentionDays, cancellationToken);
+        await _storage.PruneStaleDevicesAsync(Settings.OfflineRetentionDays, cancellationToken).ConfigureAwait(false);
 
+        // 先完成初次扩展加载与推送监听绑定，再订阅后续热重载事件，避免启动瞬间触发并发双刷竞态
+        await _extensionManager.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await RebindPushProvidersAsync(cancellationToken).ConfigureAwait(false);
         _extensionManager.ExtensionsChanged += OnExtensionsChanged;
-        await _extensionManager.InitializeAsync(cancellationToken);
-        await RebindPushProvidersAsync(cancellationToken);
 
         DevicesChanged?.Invoke(this, EventArgs.Empty);
 
@@ -378,26 +380,34 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
 
     private async Task RebindPushProvidersAsync(CancellationToken cancellationToken)
     {
-        foreach (var old in _subscribedPushProviders)
+        await _pushRebindGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            old.SnapshotPushed -= OnProviderSnapshotPushed;
-            try { await old.StopListeningAsync(); } catch { }
+            foreach (var old in _subscribedPushProviders)
+            {
+                old.SnapshotPushed -= OnProviderSnapshotPushed;
+                try { await old.StopListeningAsync().ConfigureAwait(false); } catch { }
+            }
+
+            _subscribedPushProviders.Clear();
+
+            foreach (var provider in _extensionManager.ActiveProviders.Where(p => p.SupportsPushEvents))
+            {
+                provider.SnapshotPushed += OnProviderSnapshotPushed;
+                _subscribedPushProviders.Add(provider);
+                try
+                {
+                    await provider.StartListeningAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _extensionManager.AppendLog(provider.Id, "WARN", $"启动推送监听失败：{ex.Message}");
+                }
+            }
         }
-
-        _subscribedPushProviders.Clear();
-
-        foreach (var provider in _extensionManager.ActiveProviders.Where(p => p.SupportsPushEvents))
+        finally
         {
-            provider.SnapshotPushed += OnProviderSnapshotPushed;
-            _subscribedPushProviders.Add(provider);
-            try
-            {
-                await provider.StartListeningAsync(cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                _extensionManager.AppendLog(provider.Id, "WARN", $"启动推送监听失败：{ex.Message}");
-            }
+            _pushRebindGate.Release();
         }
     }
 
@@ -499,5 +509,6 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
         }
 
         _pollGate.Dispose();
+        _pushRebindGate.Dispose();
     }
 }

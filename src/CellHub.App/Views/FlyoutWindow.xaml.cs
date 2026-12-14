@@ -13,7 +13,10 @@ public partial class FlyoutWindow : Window
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-    private DateTime _lastHiddenAt = DateTime.MinValue;
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    private DateTime _lastDeactivatedHiddenAt = DateTime.MinValue;
 
     public FlyoutWindow(FlyoutViewModel viewModel)
     {
@@ -48,11 +51,18 @@ public partial class FlyoutWindow : Window
     {
         if (IsVisible)
         {
-            HideFlyout();
+            // 若弹窗可见但已被其他窗口遮挡/失焦，点托盘应直接拉回前台，而不是反手隐藏造成“点不动”错觉
+            if (!IsActive)
+            {
+                BringToFront();
+                return;
+            }
+
+            HideFlyout(fromDeactivate: false);
             return;
         }
 
-        if ((DateTime.UtcNow - _lastHiddenAt).TotalMilliseconds < 220)
+        if ((DateTime.UtcNow - _lastDeactivatedHiddenAt).TotalMilliseconds < 180)
         {
             return;
         }
@@ -67,14 +77,36 @@ public partial class FlyoutWindow : Window
         ApplyWin11RoundedCorners();
         UpdateLayout();
         PositionNearTaskbar();
-        Activate();
+        BringToFront();
     }
 
-    public void HideFlyout()
+    public void HideFlyout(bool fromDeactivate = false)
     {
         if (!IsVisible) return;
-        _lastHiddenAt = DateTime.UtcNow;
+        if (fromDeactivate)
+        {
+            _lastDeactivatedHiddenAt = DateTime.UtcNow;
+        }
+
         Hide();
+    }
+
+    private void BringToFront()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                _ = SetForegroundWindow(hwnd);
+            }
+        }
+        catch
+        {
+            // 忽略焦点切换异常
+        }
+
+        Activate();
     }
 
     private void PositionNearTaskbar()
@@ -95,6 +127,6 @@ public partial class FlyoutWindow : Window
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
-        HideFlyout();
+        HideFlyout(fromDeactivate: true);
     }
 }

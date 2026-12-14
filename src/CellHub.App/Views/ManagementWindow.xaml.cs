@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using CellHub.App.ViewModels;
 using Wpf.Ui.Controls;
 
@@ -6,6 +8,9 @@ namespace CellHub.App.Views;
 
 public partial class ManagementWindow : FluentWindow
 {
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
     private bool _allowClose;
 
     public ManagementWindow(ManagementViewModel viewModel)
@@ -18,10 +23,11 @@ public partial class ManagementWindow : FluentWindow
     {
         if (DataContext is ManagementViewModel vm)
         {
-            vm.SelectedTabIndex = tabIndex;
+            var wasSameTab = vm.SelectedTabIndex == tabIndex;
             vm.RefreshDeviceList();
             vm.RefreshExtensionsList();
-            if (tabIndex == 4)
+            vm.SelectedTabIndex = tabIndex;
+            if (tabIndex == 4 && wasSameTab)
             {
                 _ = vm.LoadAnalyticsAsync();
             }
@@ -51,6 +57,19 @@ public partial class ManagementWindow : FluentWindow
         if (WindowState == System.Windows.WindowState.Minimized)
         {
             WindowState = System.Windows.WindowState.Normal;
+        }
+
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                _ = SetForegroundWindow(hwnd);
+            }
+        }
+        catch
+        {
+            // 忽略焦点切换异常
         }
 
         Activate();

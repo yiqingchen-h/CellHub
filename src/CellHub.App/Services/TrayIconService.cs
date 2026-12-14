@@ -23,6 +23,8 @@ public sealed class TrayIconService : IDisposable
 
     private readonly NotifyIcon _notifyIcon;
     private Icon? _currentIcon;
+    private string? _lastIconRenderKey;
+    private string? _lastTooltip;
     private bool _disposed;
 
     public event EventHandler? LeftClick;
@@ -102,22 +104,48 @@ public sealed class TrayIconService : IDisposable
         var iconSize = ResolveTrayIconPixelSize();
         var lightTaskbar = IsTaskbarLightTheme();
 
-        var nextIcon = badgeNumber.HasValue
-            ? RenderCrispNumberIcon(badgeNumber.Value, isCharging, settings.GlobalLowBatteryThreshold, iconSize, lightTaskbar)
-            : RenderMinimalBatteryIcon(hasLowBattery, visibleOnline.Count > 0, iconSize, lightTaskbar);
+        // 仅当视觉状态真实变化时才重绘与调用 Shell_NotifyIconW，避免高频刷新导致任务栏吞掉左键点击
+        var renderKey = $"{badgeNumber?.ToString() ?? "icon"}|{(isCharging ? 1 : 0)}|{(hasLowBattery ? 1 : 0)}|{(visibleOnline.Count > 0 ? 1 : 0)}|{settings.GlobalLowBatteryThreshold}|{iconSize}|{(lightTaskbar ? 1 : 0)}";
+        if (!string.Equals(_lastIconRenderKey, renderKey, StringComparison.Ordinal))
+        {
+            var nextIcon = badgeNumber.HasValue
+                ? RenderCrispNumberIcon(badgeNumber.Value, isCharging, settings.GlobalLowBatteryThreshold, iconSize, lightTaskbar)
+                : RenderMinimalBatteryIcon(hasLowBattery, visibleOnline.Count > 0, iconSize, lightTaskbar);
 
-        var oldIcon = _currentIcon;
-        _currentIcon = nextIcon;
-        _notifyIcon.Icon = nextIcon;
-        oldIcon?.Dispose();
+            var oldIcon = _currentIcon;
+            _currentIcon = nextIcon;
+            _notifyIcon.Icon = nextIcon;
+            oldIcon?.Dispose();
+            _lastIconRenderKey = renderKey;
+        }
 
         var tooltip = BuildTooltip(visibleOnline);
-        _notifyIcon.Text = tooltip.Length > 63 ? tooltip[..62] + "…" : tooltip;
+        var trimmedTooltip = tooltip.Length > 63 ? tooltip[..62] + "…" : tooltip;
+        if (!string.Equals(_lastTooltip, trimmedTooltip, StringComparison.Ordinal))
+        {
+            _notifyIcon.Text = trimmedTooltip;
+            _lastTooltip = trimmedTooltip;
+        }
     }
 
     public void ShowBalloon(string title, string message, ToolTipIcon icon = ToolTipIcon.Info)
     {
         if (_disposed) return;
+
+        // 后台轮询线程触发低电/满电提醒时，必须异步切回 UI 线程操作 WinForms NotifyIcon，严禁跨线程阻塞
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            dispatcher.BeginInvoke(() =>
+            {
+                if (!_disposed)
+                {
+                    _notifyIcon.ShowBalloonTip(5000, title, message, icon);
+                }
+            });
+            return;
+        }
+
         _notifyIcon.ShowBalloonTip(5000, title, message, icon);
     }
 

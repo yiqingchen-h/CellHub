@@ -24,10 +24,23 @@ public partial class App : System.Windows.Application
     private FlyoutWindow? _flyout;
     private ManagementWindow? _management;
     private IDeviceRegistry? _registry;
+    private AppPaths? _paths;
+    private int _trayUpdateQueued;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        DispatcherUnhandledException += (_, args) =>
+        {
+            WriteCrashLog("DispatcherUnhandledException", args.Exception);
+            args.Handled = true;
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            WriteCrashLog("UnobservedTaskException", args.Exception);
+            args.SetObserved();
+        };
 
         // 单实例保护，防止重复启动多个托盘进程
         _singleInstanceMutex = new Mutex(true, "Local\\CellHub_SingleInstance_Mutex", out var createdNew);
@@ -43,6 +56,7 @@ public partial class App : System.Windows.Application
         {
             ConfigureServices();
 
+            _paths = _services!.GetRequiredService<AppPaths>();
             _registry = _services!.GetRequiredService<IDeviceRegistry>();
             _tray = _services!.GetRequiredService<TrayIconService>();
             _flyout = _services!.GetRequiredService<FlyoutWindow>();
@@ -65,18 +79,18 @@ public partial class App : System.Windows.Application
 
             managementVm.ThemeApplyRequested += (_, theme) => ApplyTheme(theme);
 
-            _tray.LeftClick += (_, _) => Dispatcher.Invoke(() => _flyout.ToggleNearTray());
-            _tray.RefreshRequested += (_, _) => _ = _registry.RefreshNowAsync();
-            _tray.OpenManagementRequested += (_, _) => Dispatcher.Invoke(() => _management.OpenTab(0));
-            _tray.OpenProbeRequested += (_, _) => Dispatcher.Invoke(() => _management.OpenTab(2));
-            _tray.ExitRequested += (_, _) => Dispatcher.Invoke(ShutdownApplication);
+            // 全部使用非阻塞 BeginInvoke，杜绝 WinForms NotifyIcon 回调重入或与后台线程形成 Dispatcher 死锁
+            _tray.LeftClick += (_, _) => Dispatcher.BeginInvoke(() => _flyout.ToggleNearTray());
+            _tray.RefreshRequested += (_, _) => _ = Task.Run(() => _registry.RefreshNowAsync());
+            _tray.OpenManagementRequested += (_, _) => Dispatcher.BeginInvoke(() => _management.OpenTab(0));
+            _tray.OpenProbeRequested += (_, _) => Dispatcher.BeginInvoke(() => _management.OpenTab(2));
+            _tray.ExitRequested += (_, _) => Dispatcher.BeginInvoke(ShutdownApplication);
 
-            _registry.DevicesChanged += (_, _) =>
-                Dispatcher.Invoke(() => _tray.UpdateState(_registry.Devices, _registry.Settings));
-            _registry.SettingsChanged += (_, s) =>
-                Dispatcher.Invoke(() => _tray.UpdateState(_registry.Devices, s));
+            _registry.DevicesChanged += (_, _) => ScheduleTrayUpdate();
+            _registry.SettingsChanged += (_, _) => ScheduleTrayUpdate();
 
-            await _registry.InitializeAsync();
+            // 将数据库恢复与插件加载放到后台线程池执行，绝不阻塞 UI 消息泵
+            await Task.Run(() => _registry.InitializeAsync());
             ApplyTheme(_registry.Settings.Theme);
             _tray.UpdateState(_registry.Devices, _registry.Settings);
 
@@ -87,12 +101,45 @@ public partial class App : System.Windows.Application
         }
         catch (Exception ex)
         {
+            WriteCrashLog("OnStartup", ex);
             System.Windows.MessageBox.Show(
                 $"CellHub 启动失败：{ex.Message}",
                 "CellHub 电芯中枢",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             ShutdownApplication();
+        }
+    }
+
+    private void ScheduleTrayUpdate()
+    {
+        if (Interlocked.Exchange(ref _trayUpdateQueued, 1) != 0)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref _trayUpdateQueued, 0);
+            if (_tray is not null && _registry is not null)
+            {
+                _tray.UpdateState(_registry.Devices, _registry.Settings);
+            }
+        });
+    }
+
+    private void WriteCrashLog(string stage, Exception ex)
+    {
+        try
+        {
+            var logDir = _paths?.LogsDirectory ?? Path.Combine(AppContext.BaseDirectory, "data", "logs");
+            Directory.CreateDirectory(logDir);
+            var logFile = Path.Combine(logDir, "app-error.log");
+            File.AppendAllText(logFile, $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] [{stage}] {ex}\n\n");
+        }
+        catch
+        {
+            // 忽略写日志失败
         }
     }
 

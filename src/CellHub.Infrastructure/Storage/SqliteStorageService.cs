@@ -18,25 +18,49 @@ public sealed class SqliteStorageService : IStorageService
 
     private readonly AppPaths _paths;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private string ConnectionString => $"Data Source={_paths.DatabaseFilePath};Cache=Shared";
+    private string ConnectionString => $"Data Source={_paths.DatabaseFilePath};Cache=Shared;Default Timeout=5";
 
     public SqliteStorageService(AppPaths paths)
     {
         _paths = paths;
     }
 
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    private async Task<T> RunDbAsync<T>(Func<SqliteConnection, T> action, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                using var conn = new SqliteConnection(ConnectionString);
+                conn.Open();
+                return action(conn);
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private Task RunDbAsync(Action<SqliteConnection> action, CancellationToken cancellationToken)
+    {
+        return RunDbAsync(conn =>
+        {
+            action(conn);
+            return true;
+        }, cancellationToken);
+    }
+
+    public Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         _paths.EnsureDirectories();
 
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync(conn =>
         {
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
             const string sql = """
                 PRAGMA journal_mode=WAL;
+                PRAGMA busy_timeout=5000;
                 CREATE TABLE IF NOT EXISTS devices (
                     device_id TEXT PRIMARY KEY,
                     provider_id TEXT NOT NULL,
@@ -73,26 +97,22 @@ public sealed class SqliteStorageService : IStorageService
                     ON battery_history(device_id, timestamp_utc);
                 """;
 
-            await using var cmd = conn.CreateCommand();
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = sql;
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            cmd.ExecuteNonQuery();
 
             // V1.1 轻量增量表结构迁移：为已有数据库平滑补充 mute_full_notification 列
             try
             {
-                await using var alterCmd = conn.CreateCommand();
+                using var alterCmd = conn.CreateCommand();
                 alterCmd.CommandText = "ALTER TABLE device_preferences ADD COLUMN mute_full_notification INTEGER NOT NULL DEFAULT 0;";
-                await alterCmd.ExecuteNonQueryAsync(cancellationToken);
+                alterCmd.ExecuteNonQuery();
             }
             catch (SqliteException)
             {
                 // 列已存在时忽略
             }
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
     public async Task<AppSettings> LoadSettingsAsync(CancellationToken cancellationToken = default)
@@ -125,90 +145,67 @@ public sealed class SqliteStorageService : IStorageService
         File.Move(tempFile, _paths.SettingsFilePath, overwrite: true);
     }
 
-    public async Task<IReadOnlyDictionary<string, DevicePreference>> LoadAllPreferencesAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyDictionary<string, DevicePreference>> LoadAllPreferencesAsync(CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-            return await ReadPreferencesInternalAsync(conn, cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        return RunDbAsync<IReadOnlyDictionary<string, DevicePreference>>(ReadPreferencesInternal, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<DeviceEntity>> LoadAllDevicesAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<DeviceEntity>> LoadAllDevicesAsync(CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync<IReadOnlyList<DeviceEntity>>(conn =>
         {
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
-            var prefMap = await ReadPreferencesInternalAsync(conn, cancellationToken);
-
+            var prefMap = ReadPreferencesInternal(conn);
             var list = new List<DeviceEntity>();
-            await using (var devCmd = conn.CreateCommand())
+            using var devCmd = conn.CreateCommand();
+            devCmd.CommandText = """
+                SELECT device_id, provider_id, raw_name, vendor_name, detected_category,
+                       transport, components_json, metadata_json, last_seen_utc, last_updated_utc
+                FROM devices;
+                """;
+
+            using var reader = devCmd.ExecuteReader();
+            while (reader.Read())
             {
-                devCmd.CommandText = """
-                    SELECT device_id, provider_id, raw_name, vendor_name, detected_category,
-                           transport, components_json, metadata_json, last_seen_utc, last_updated_utc
-                    FROM devices;
-                    """;
+                var deviceId = reader.GetString(0);
+                var componentsJson = reader.GetString(6);
+                var metadataJson = reader.IsDBNull(7) ? null : reader.GetString(7);
 
-                await using var reader = await devCmd.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
+                var components = JsonSerializer.Deserialize<List<BatteryComponent>>(componentsJson, JsonOptions)
+                    ?? new List<BatteryComponent>();
+                var metadata = string.IsNullOrWhiteSpace(metadataJson)
+                    ? null
+                    : JsonSerializer.Deserialize<Dictionary<string, string>>(metadataJson, JsonOptions);
+
+                if (!prefMap.TryGetValue(deviceId, out var pref))
                 {
-                    var deviceId = reader.GetString(0);
-                    var componentsJson = reader.GetString(6);
-                    var metadataJson = reader.IsDBNull(7) ? null : reader.GetString(7);
-
-                    var components = JsonSerializer.Deserialize<List<BatteryComponent>>(componentsJson, JsonOptions)
-                        ?? new List<BatteryComponent>();
-                    var metadata = string.IsNullOrWhiteSpace(metadataJson)
-                        ? null
-                        : JsonSerializer.Deserialize<Dictionary<string, string>>(metadataJson, JsonOptions);
-
-                    if (!prefMap.TryGetValue(deviceId, out var pref))
-                    {
-                        pref = new DevicePreference { DeviceId = deviceId };
-                    }
-
-                    list.Add(new DeviceEntity
-                    {
-                        DeviceId = deviceId,
-                        ProviderId = reader.GetString(1),
-                        RawName = reader.GetString(2),
-                        VendorName = reader.IsDBNull(3) ? null : reader.GetString(3),
-                        DetectedCategory = (DeviceCategory)reader.GetInt32(4),
-                        Transport = (TransportType)reader.GetInt32(5),
-                        Components = components,
-                        Metadata = metadata,
-                        IsOnline = false,
-                        LastSeenUtc = DateTimeOffset.Parse(reader.GetString(8)),
-                        LastUpdatedUtc = reader.IsDBNull(9) ? null : DateTimeOffset.Parse(reader.GetString(9)),
-                        Preference = pref
-                    });
+                    pref = new DevicePreference { DeviceId = deviceId };
                 }
+
+                list.Add(new DeviceEntity
+                {
+                    DeviceId = deviceId,
+                    ProviderId = reader.GetString(1),
+                    RawName = reader.GetString(2),
+                    VendorName = reader.IsDBNull(3) ? null : reader.GetString(3),
+                    DetectedCategory = (DeviceCategory)reader.GetInt32(4),
+                    Transport = (TransportType)reader.GetInt32(5),
+                    Components = components,
+                    Metadata = metadata,
+                    IsOnline = false,
+                    LastSeenUtc = DateTimeOffset.Parse(reader.GetString(8)),
+                    LastUpdatedUtc = reader.IsDBNull(9) ? null : DateTimeOffset.Parse(reader.GetString(9)),
+                    Preference = pref
+                });
             }
 
             return list;
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
-    private static async Task<Dictionary<string, DevicePreference>> ReadPreferencesInternalAsync(
-        SqliteConnection conn,
-        CancellationToken cancellationToken)
+    private static Dictionary<string, DevicePreference> ReadPreferencesInternal(SqliteConnection conn)
     {
         var prefMap = new Dictionary<string, DevicePreference>(StringComparer.OrdinalIgnoreCase);
-        await using var prefCmd = conn.CreateCommand();
+        using var prefCmd = conn.CreateCommand();
         prefCmd.CommandText = """
             SELECT device_id, custom_name, custom_category, is_pinned, is_hidden,
                    low_battery_threshold, mute_notification, sort_order, device_group_id,
@@ -216,8 +213,8 @@ public sealed class SqliteStorageService : IStorageService
             FROM device_preferences;
             """;
 
-        await using var reader = await prefCmd.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        using var reader = prefCmd.ExecuteReader();
+        while (reader.Read())
         {
             var pref = new DevicePreference
             {
@@ -238,15 +235,11 @@ public sealed class SqliteStorageService : IStorageService
         return prefMap;
     }
 
-    public async Task UpsertDeviceStateAsync(DeviceEntity device, CancellationToken cancellationToken = default)
+    public Task UpsertDeviceStateAsync(DeviceEntity device, CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync(conn =>
         {
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
-            await using var cmd = conn.CreateCommand();
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO devices (
                     device_id, provider_id, raw_name, vendor_name, detected_category,
@@ -278,23 +271,15 @@ public sealed class SqliteStorageService : IStorageService
             cmd.Parameters.AddWithValue("$lastSeen", device.LastSeenUtc.ToString("O"));
             cmd.Parameters.AddWithValue("$lastUpdated", device.LastUpdatedUtc?.ToString("O") ?? (object)DBNull.Value);
 
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            cmd.ExecuteNonQuery();
+        }, cancellationToken);
     }
 
-    public async Task SaveDevicePreferenceAsync(DevicePreference preference, CancellationToken cancellationToken = default)
+    public Task SaveDevicePreferenceAsync(DevicePreference preference, CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync(conn =>
         {
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
-            await using var cmd = conn.CreateCommand();
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO device_preferences (
                     device_id, custom_name, custom_category, is_pinned, is_hidden,
@@ -327,51 +312,35 @@ public sealed class SqliteStorageService : IStorageService
             cmd.Parameters.AddWithValue("$groupId", (object?)preference.DeviceGroupId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$muteFull", preference.MuteFullBatteryNotification ? 1 : 0);
 
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            cmd.ExecuteNonQuery();
+        }, cancellationToken);
     }
 
-    public async Task DeleteDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    public Task DeleteDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync(conn =>
         {
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
-            await using var cmd = conn.CreateCommand();
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 DELETE FROM devices WHERE device_id = $id;
                 DELETE FROM device_preferences WHERE device_id = $id;
                 DELETE FROM battery_history WHERE device_id = $id;
                 """;
             cmd.Parameters.AddWithValue("$id", deviceId);
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            cmd.ExecuteNonQuery();
+        }, cancellationToken);
     }
 
-    public async Task AppendHistoryPointAsync(
+    public Task AppendHistoryPointAsync(
         string deviceId,
         int percentage,
         ChargingState chargingState,
         DateTimeOffset timestampUtc,
         CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync(conn =>
         {
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
-            await using var cmd = conn.CreateCommand();
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO battery_history (device_id, percentage, charging_state, timestamp_utc)
                 VALUES ($id, $pct, $state, $ts);
@@ -380,15 +349,11 @@ public sealed class SqliteStorageService : IStorageService
             cmd.Parameters.AddWithValue("$pct", Math.Clamp(percentage, 0, 100));
             cmd.Parameters.AddWithValue("$state", (int)chargingState);
             cmd.Parameters.AddWithValue("$ts", timestampUtc.ToString("O"));
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            cmd.ExecuteNonQuery();
+        }, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<BatteryHistoryPoint>> QueryHistoryAsync(
+    public Task<IReadOnlyList<BatteryHistoryPoint>> QueryHistoryAsync(
         IEnumerable<string> deviceIds,
         DateTimeOffset fromUtc,
         CancellationToken cancellationToken = default)
@@ -396,18 +361,14 @@ public sealed class SqliteStorageService : IStorageService
         var ids = deviceIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (ids.Count == 0)
         {
-            return Array.Empty<BatteryHistoryPoint>();
+            return Task.FromResult<IReadOnlyList<BatteryHistoryPoint>>(Array.Empty<BatteryHistoryPoint>());
         }
 
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync<IReadOnlyList<BatteryHistoryPoint>>(conn =>
         {
             var results = new List<BatteryHistoryPoint>();
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
             var paramNames = ids.Select((_, i) => $"$id{i}").ToList();
-            await using var cmd = conn.CreateCommand();
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
                 SELECT id, device_id, percentage, charging_state, timestamp_utc
                 FROM battery_history
@@ -423,8 +384,8 @@ public sealed class SqliteStorageService : IStorageService
 
             cmd.Parameters.AddWithValue("$fromUtc", fromUtc.ToString("O"));
 
-            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
             {
                 results.Add(new BatteryHistoryPoint(
                     reader.GetInt64(0),
@@ -435,29 +396,21 @@ public sealed class SqliteStorageService : IStorageService
             }
 
             return results;
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        }, cancellationToken);
     }
 
-    public async Task PruneStaleDevicesAsync(int retentionDays, CancellationToken cancellationToken = default)
+    public Task PruneStaleDevicesAsync(int retentionDays, CancellationToken cancellationToken = default)
     {
         if (retentionDays <= 0)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        await _gate.WaitAsync(cancellationToken);
-        try
+        return RunDbAsync(conn =>
         {
             var cutoff = DateTimeOffset.UtcNow.AddDays(-retentionDays).ToString("O");
             var historyCutoff = DateTimeOffset.UtcNow.AddDays(-90).ToString("O");
-            await using var conn = new SqliteConnection(ConnectionString);
-            await conn.OpenAsync(cancellationToken);
-
-            await using var cmd = conn.CreateCommand();
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 DELETE FROM devices
                 WHERE last_seen_utc < $cutoff
@@ -468,11 +421,7 @@ public sealed class SqliteStorageService : IStorageService
                 """;
             cmd.Parameters.AddWithValue("$cutoff", cutoff);
             cmd.Parameters.AddWithValue("$historyCutoff", historyCutoff);
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            cmd.ExecuteNonQuery();
+        }, cancellationToken);
     }
 }

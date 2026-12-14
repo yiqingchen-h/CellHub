@@ -19,6 +19,8 @@ public sealed partial class FlyoutViewModel : ObservableObject
     private readonly AppPaths _paths;
     private readonly ConcurrentDictionary<string, (string? ShortText, DateTimeOffset ComputedUtc)> _estimateCache = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lastAutoRefreshUtc = DateTimeOffset.MinValue;
+    private int _rebuildQueued;
+    private int _estimateRunning;
 
     public ObservableCollection<DeviceCardViewModel> OnlineDevices { get; } = new();
     public ObservableCollection<DeviceCardViewModel> OfflineDevices { get; } = new();
@@ -57,11 +59,25 @@ public sealed partial class FlyoutViewModel : ObservableObject
         _paths = paths;
         FooterText = _paths.IsPortableMode ? "便携模式 · data/" : "AppData 模式";
 
-        _registry.DevicesChanged += (_, _) => System.Windows.Application.Current?.Dispatcher.Invoke(RebuildList);
+        _registry.DevicesChanged += (_, _) => ScheduleRebuild();
         _registry.RefreshStateChanged += (_, refreshing) =>
-            System.Windows.Application.Current?.Dispatcher.Invoke(() => IsRefreshing = refreshing);
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => IsRefreshing = refreshing);
 
         RebuildList();
+    }
+
+    private void ScheduleRebuild()
+    {
+        if (Interlocked.Exchange(ref _rebuildQueued, 1) != 0)
+        {
+            return;
+        }
+
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref _rebuildQueued, 0);
+            RebuildList();
+        });
     }
 
     partial void OnIsOfflineExpandedChanged(bool value)
@@ -99,8 +115,12 @@ public sealed partial class FlyoutViewModel : ObservableObject
             }
         }
 
-        // 后台节流异步更新在线设备的续航估算摘要（不阻塞弹窗弹出）
-        _ = UpdateEstimatesInBackgroundAsync(mergedGroups.Where(g => g.IsOnline).ToList());
+        // 后台节流异步更新在线设备的续航估算摘要（完全在后台线程池执行，绝不阻塞 UI）
+        var onlineGroups = mergedGroups.Where(g => g.IsOnline).ToList();
+        if (onlineGroups.Count > 0)
+        {
+            TriggerEstimateUpdateInBackground(onlineGroups);
+        }
 
         HasOnlineDevices = OnlineDevices.Count > 0;
         HasOfflineDevices = OfflineDevices.Count > 0;
@@ -150,7 +170,7 @@ public sealed partial class FlyoutViewModel : ObservableObject
         }
 
         _lastAutoRefreshUtc = now;
-        _ = _registry.RefreshNowAsync();
+        _ = Task.Run(() => _registry.RefreshNowAsync());
     }
 
     [RelayCommand]
@@ -186,41 +206,65 @@ public sealed partial class FlyoutViewModel : ObservableObject
         RequestOpenAnalyticsForGroup?.Invoke(this, card.GroupKey);
     }
 
-    private async Task UpdateEstimatesInBackgroundAsync(IReadOnlyList<MergedDeviceGroup> onlineGroups)
+    private void TriggerEstimateUpdateInBackground(IReadOnlyList<MergedDeviceGroup> onlineGroups)
     {
         var now = DateTimeOffset.UtcNow;
-        var changed = false;
-
-        foreach (var g in onlineGroups)
+        var needWork = onlineGroups.Any(g =>
+            !_estimateCache.TryGetValue(g.GroupKey, out var prev) || (now - prev.ComputedUtc) >= TimeSpan.FromSeconds(45));
+        if (!needWork)
         {
-            if (_estimateCache.TryGetValue(g.GroupKey, out var prev) && (now - prev.ComputedUtc) < TimeSpan.FromSeconds(45))
-            {
-                continue;
-            }
+            return;
+        }
 
+        // 防止流式刷新期间并发堆叠多个估算任务
+        if (Interlocked.CompareExchange(ref _estimateRunning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
             try
             {
-                var ids = g.Members.Select(m => m.DeviceId).ToList();
-                var history = await _storage.QueryHistoryAsync(ids, now.AddDays(-7));
-                var summary = BatteryAnalyticsCalculator.Analyze(history, g.Primary.PrimaryPercentage, g.Primary.IsCharging, now);
-                var nextText = summary.ShortEstimateText;
-                if (!string.Equals(prev.ShortText, nextText, StringComparison.Ordinal))
+                var changed = false;
+                var ts = DateTimeOffset.UtcNow;
+
+                foreach (var g in onlineGroups)
                 {
-                    changed = true;
+                    if (_estimateCache.TryGetValue(g.GroupKey, out var prev) && (ts - prev.ComputedUtc) < TimeSpan.FromSeconds(45))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var ids = g.Members.Select(m => m.DeviceId).ToList();
+                        var history = await _storage.QueryHistoryAsync(ids, ts.AddDays(-7)).ConfigureAwait(false);
+                        var summary = BatteryAnalyticsCalculator.Analyze(history, g.Primary.PrimaryPercentage, g.Primary.IsCharging, ts);
+                        var nextText = summary.ShortEstimateText;
+                        if (!string.Equals(prev.ShortText, nextText, StringComparison.Ordinal))
+                        {
+                            changed = true;
+                        }
+
+                        _estimateCache[g.GroupKey] = (nextText, ts);
+                    }
+                    catch
+                    {
+                        // 忽略单个设备的估算异常
+                    }
                 }
 
-                _estimateCache[g.GroupKey] = (nextText, now);
+                if (changed)
+                {
+                    ScheduleRebuild();
+                }
             }
-            catch
+            finally
             {
-                // 忽略单个设备的估算异常
+                Interlocked.Exchange(ref _estimateRunning, 0);
             }
-        }
-
-        if (changed)
-        {
-            System.Windows.Application.Current?.Dispatcher.Invoke(RebuildList);
-        }
+        });
     }
 
     private static DevicePreference ClonePreference(DevicePreference src, string deviceId) => new()
