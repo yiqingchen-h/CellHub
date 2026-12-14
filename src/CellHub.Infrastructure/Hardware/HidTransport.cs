@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CellHub.Core.Abstractions;
 using CellHub.Core.Models;
 using HidSharp;
@@ -7,9 +8,16 @@ namespace CellHub.Infrastructure.Hardware;
 
 /// <summary>
 /// 基于 HidSharp 的非独占共享 USB HID 读写通道（不抢占原厂外设驱动）
+/// - 内置 USB 字符串描述符内存缓存与 150ms 慢设备熔断，防止休眠无线接收器拖慢全机扫描（单接口 5s 内核超时）
 /// </summary>
 public sealed class HidTransport : IHidTransport
 {
+    private const int StringReadTimeoutMs = 150;
+    private static readonly TimeSpan SlowDeviceCooldown = TimeSpan.FromMinutes(5);
+
+    private readonly ConcurrentDictionary<string, (string ProductName, string Manufacturer)> _stringCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _slowVidPidCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
+
     public IReadOnlyList<HidDeviceDescriptor> EnumerateDevices(int? vendorId = null, int? productId = null)
     {
         var results = new List<HidDeviceDescriptor>();
@@ -29,13 +37,13 @@ public sealed class HidTransport : IHidTransport
             try
             {
                 var (usagePage, usage) = TryGetTopLevelUsage(dev);
-                var productName = SafeRead(() => dev.GetProductName(), string.Empty);
-                var manufacturer = SafeRead(() => dev.GetManufacturer(), string.Empty);
                 var maxIn = SafeRead(() => dev.GetMaxInputReportLength(), 0);
                 var maxOut = SafeRead(() => dev.GetMaxOutputReportLength(), 0);
                 var maxFeat = SafeRead(() => dev.GetMaxFeatureReportLength(), 0);
 
+                // 必须先探测可共享打开性，再读取 USB 字符串描述符，避免休眠设备的慢字符串请求阻塞内核 CreateFile 队列
                 var (canOpen, openError) = ProbeOpenability(dev, usagePage, usage);
+                var (productName, manufacturer) = ReadDeviceStringsFast(dev);
 
                 results.Add(new HidDeviceDescriptor
                 {
@@ -60,6 +68,53 @@ public sealed class HidTransport : IHidTransport
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// 带缓存与 150ms 硬超时熔断的 USB 字符串读取：
+    /// 正常设备约 1~5ms 读出后即缓存；休眠接收器（如关机手柄的 2.4G 接收器）按 VID:PID 整组熔断，绝不触发多接口 5s 级联卡顿
+    /// </summary>
+    private (string ProductName, string Manufacturer) ReadDeviceStringsFast(HidDevice dev)
+    {
+        var path = dev.DevicePath;
+        if (_stringCache.TryGetValue(path, out var cached))
+        {
+            return cached;
+        }
+
+        var vidPidKey = $"{dev.VendorID:X4}:{dev.ProductID:X4}";
+        var now = DateTimeOffset.UtcNow;
+        if (_slowVidPidCooldownUntil.TryGetValue(vidPidKey, out var until) && now < until)
+        {
+            return (string.Empty, string.Empty);
+        }
+
+        var prodTask = Task.Run(() => SafeRead(() => dev.GetProductName(), string.Empty));
+        if (!prodTask.Wait(StringReadTimeoutMs))
+        {
+            // 该设备字符串描述符响应超时（典型为无线外设已关机/休眠），整组 VID:PID 冷却 5 分钟且不再发 GetManufacturer 请求
+            _slowVidPidCooldownUntil[vidPidKey] = now + SlowDeviceCooldown;
+            return (string.Empty, string.Empty);
+        }
+
+        var prod = prodTask.Result;
+        var mfg = string.Empty;
+        if (!string.IsNullOrWhiteSpace(prod))
+        {
+            var mfgTask = Task.Run(() => SafeRead(() => dev.GetManufacturer(), string.Empty));
+            if (mfgTask.Wait(StringReadTimeoutMs))
+            {
+                mfg = mfgTask.Result;
+            }
+        }
+
+        var res = (prod, mfg);
+        if (!string.IsNullOrWhiteSpace(prod) || !string.IsNullOrWhiteSpace(mfg))
+        {
+            _stringCache[path] = res;
+        }
+
+        return res;
     }
 
     public Task<byte[]?> SendOutputAndReadAsync(
@@ -94,7 +149,7 @@ public sealed class HidTransport : IHidTransport
 
                 stream.Write(writeBuf, 0, writeBuf.Length);
 
-                return ReadMatchingPacket(stream, device.GetMaxInputReportLength(), expectedPrefix, maxReadAttempts, cancellationToken);
+                return ReadMatchingPacket(stream, device.GetMaxInputReportLength(), expectedPrefix, maxReadAttempts, stream.ReadTimeout, cancellationToken);
             }
         }, cancellationToken);
     }
@@ -122,7 +177,7 @@ public sealed class HidTransport : IHidTransport
             using (stream)
             {
                 stream.ReadTimeout = Math.Clamp(timeoutMs, 100, 10000);
-                return ReadMatchingPacket(stream, device.GetMaxInputReportLength(), expectedPrefix, maxReadAttempts, cancellationToken);
+                return ReadMatchingPacket(stream, device.GetMaxInputReportLength(), expectedPrefix, maxReadAttempts, stream.ReadTimeout, cancellationToken);
             }
         }, cancellationToken);
     }
@@ -221,6 +276,7 @@ public sealed class HidTransport : IHidTransport
         int maxInputLen,
         byte[]? expectedPrefix,
         int maxAttempts,
+        int totalTimeoutMs,
         CancellationToken cancellationToken)
     {
         if (maxInputLen <= 0)
@@ -230,10 +286,18 @@ public sealed class HidTransport : IHidTransport
 
         var buffer = new byte[maxInputLen];
         var attempts = Math.Clamp(maxAttempts, 1, 32);
+        var deadline = DateTime.UtcNow.AddMilliseconds(Math.Clamp(totalTimeoutMs, 100, 10000));
 
         for (var i = 0; i < attempts; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var remainingMs = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+            if (remainingMs <= 0)
+            {
+                return null;
+            }
+
+            stream.ReadTimeout = Math.Clamp(remainingMs, 50, 10000);
             try
             {
                 var read = stream.Read(buffer, 0, buffer.Length);

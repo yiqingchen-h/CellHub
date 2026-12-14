@@ -118,10 +118,10 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
             var providers = _extensionManager.ActiveProviders.ToList();
             var onlineIdsThisRound = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
-            // 流式并行刷新：每个驱动完成即刻更新对应设备并刷新 UI，无需干等最慢的被动广播驱动
-            var tasks = providers.Select(async p =>
+            // 真并行流式刷新：每个驱动从一开始就在独立后台任务运行，单个慢驱动绝不堵住其他驱动起跑，完成一个即刻点亮一个
+            var tasks = providers.Select(p => Task.Run(async () =>
             {
-                var snapshots = await PollSingleProviderSafeAsync(p, cancellationToken);
+                var snapshots = await PollSingleProviderSafeAsync(p, cancellationToken).ConfigureAwait(false);
                 if (snapshots.Count == 0)
                 {
                     return;
@@ -134,13 +134,13 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
                         onlineIdsThisRound[snap.DeviceId] = 1;
                     }
 
-                    await ApplySnapshotAsync(snap, cancellationToken);
+                    await ApplySnapshotAsync(snap, cancellationToken).ConfigureAwait(false);
                 }
 
                 DevicesChanged?.Invoke(this, EventArgs.Empty);
-            }).ToList();
+            }, cancellationToken)).ToList();
 
-            await Task.WhenAll(tasks);
+            await Task.WhenAll(tasks).ConfigureAwait(false);
 
             // 将本轮未在线且近期没有推送更新的设备标记为离线/休眠（保留上次电量记忆）
             var pushGraceCutoff = DateTimeOffset.UtcNow.AddMinutes(-3);
@@ -217,9 +217,18 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
 
-            var snapshots = await provider.PollAsync(timeoutCts.Token);
+            // 使用 WaitAsync 实现真正硬超时放行：即便第三方插件或底层 IO 同步阻塞，也不会让整轮刷新与刷新按钮卡死
+            var pollTask = provider.PollAsync(timeoutCts.Token);
+            var snapshots = await pollTask.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             _extensionManager.ReportRunResult(provider.Id, snapshots.Count, null);
             return snapshots;
+        }
+        catch (TimeoutException)
+        {
+            const string msg = "采集硬超时（超过 10 秒已自动放行）";
+            _extensionManager.ReportRunResult(provider.Id, 0, msg);
+            _extensionManager.AppendLog(provider.Id, "WARN", msg);
+            return Array.Empty<BatterySnapshot>();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

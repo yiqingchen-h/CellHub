@@ -35,22 +35,29 @@ public sealed class XInputControllerProvider : IDeviceBatteryProvider
         var list = new List<BatterySnapshot>();
         var now = DateTimeOffset.UtcNow;
 
+        // 先通过零开销原生 XInput API 检查是否有在线手柄，仅在确实存在连接手柄时才按需枚举 HID 获取真实名称
+        var activeSlots = new List<(uint Slot, XInputNative.XInputBatteryInformation Info)>();
+        for (uint slot = 0; slot < 4; slot++)
+        {
+            if (XInputNative.TryGetGamepadBattery(slot, out var info) &&
+                info.BatteryType != XInputNative.BatteryTypeDisconnected)
+            {
+                activeSlots.Add((slot, info));
+            }
+        }
+
+        if (activeSlots.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyList<BatterySnapshot>>(list);
+        }
+
         // 读取系统当前所有 XInput HID 端点（DevicePath 含 &ig_），用于获取真实产品名和厂商 VID
         var igControllers = _hid?.EnumerateDevices()
             .Where(d => d.DevicePath.Contains("&ig_", StringComparison.OrdinalIgnoreCase))
             .ToList() ?? new List<HidDeviceDescriptor>();
 
-        for (uint slot = 0; slot < 4; slot++)
+        foreach (var (slot, info) in activeSlots)
         {
-            if (!XInputNative.TryGetGamepadBattery(slot, out var info))
-            {
-                continue;
-            }
-
-            if (info.BatteryType == XInputNative.BatteryTypeDisconnected)
-            {
-                continue;
-            }
 
             var isWired = info.BatteryType == XInputNative.BatteryTypeWired;
             var matchedHid = slot < igControllers.Count ? igControllers[(int)slot] : null;

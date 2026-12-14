@@ -318,11 +318,17 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
     {
         // 优先 0x1004 Unified Battery（最新罗技设备主流）
         var idx1004 = await QueryFeatureIndexAsync(devicePath, slot, LogitechHidppProtocol.FeatureUnifiedBattery, useLong, cancellationToken);
+        if (idx1004 < 0)
+        {
+            // 槽位超时无响应或返回 0x8F/0xFF 错误帧，说明该槽位无在线设备，直接跳过后续重试
+            return null;
+        }
+
         if (idx1004 > 0)
         {
-            var req = LogitechHidppProtocol.BuildFeatureCallPacket(slot, idx1004, 0x01, useLong);
-            var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 280, new[] { req[0], slot }, 6, cancellationToken);
-            if (LogitechHidppProtocol.MatchesRequestHeader(resp, slot, idx1004, 0x01))
+            var req = LogitechHidppProtocol.BuildFeatureCallPacket(slot, (byte)idx1004, 0x01, useLong);
+            var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 220, new[] { req[0], slot }, 6, cancellationToken);
+            if (LogitechHidppProtocol.MatchesRequestHeader(resp, slot, (byte)idx1004, 0x01))
             {
                 var parsed = LogitechHidppProtocol.ParseUnifiedBattery1004(resp!);
                 if (parsed is not null) return parsed;
@@ -331,11 +337,12 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
 
         // 次选 0x1000 Battery Status
         var idx1000 = await QueryFeatureIndexAsync(devicePath, slot, LogitechHidppProtocol.FeatureBatteryStatus, useLong, cancellationToken);
+        if (idx1000 < 0) return null;
         if (idx1000 > 0)
         {
-            var req = LogitechHidppProtocol.BuildFeatureCallPacket(slot, idx1000, 0x00, useLong);
-            var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 280, new[] { req[0], slot }, 6, cancellationToken);
-            if (LogitechHidppProtocol.MatchesRequestHeader(resp, slot, idx1000, 0x00))
+            var req = LogitechHidppProtocol.BuildFeatureCallPacket(slot, (byte)idx1000, 0x00, useLong);
+            var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 220, new[] { req[0], slot }, 6, cancellationToken);
+            if (LogitechHidppProtocol.MatchesRequestHeader(resp, slot, (byte)idx1000, 0x00))
             {
                 var parsed = LogitechHidppProtocol.ParseBatteryStatus1000(resp!);
                 if (parsed is not null) return parsed;
@@ -346,9 +353,9 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
         var idx1001 = await QueryFeatureIndexAsync(devicePath, slot, LogitechHidppProtocol.FeatureBatteryVoltage, useLong, cancellationToken);
         if (idx1001 > 0)
         {
-            var req = LogitechHidppProtocol.BuildFeatureCallPacket(slot, idx1001, 0x00, useLong);
-            var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 280, new[] { req[0], slot }, 6, cancellationToken);
-            if (LogitechHidppProtocol.MatchesRequestHeader(resp, slot, idx1001, 0x00))
+            var req = LogitechHidppProtocol.BuildFeatureCallPacket(slot, (byte)idx1001, 0x00, useLong);
+            var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 220, new[] { req[0], slot }, 6, cancellationToken);
+            if (LogitechHidppProtocol.MatchesRequestHeader(resp, slot, (byte)idx1001, 0x00))
             {
                 var parsed = LogitechHidppProtocol.ParseBatteryVoltage1001(resp!);
                 if (parsed is not null) return parsed;
@@ -358,7 +365,8 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
         return null;
     }
 
-    private async Task<byte> QueryFeatureIndexAsync(
+    /// <summary>返回 featureIndex（>0 支持，0 不支持该功能，-1 槽位离线/错误）</summary>
+    private async Task<int> QueryFeatureIndexAsync(
         string devicePath,
         byte slot,
         ushort featureId,
@@ -366,8 +374,13 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
         CancellationToken cancellationToken)
     {
         var req = LogitechHidppProtocol.BuildGetFeatureIndexPacket(slot, featureId, useLong);
-        var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 220, new[] { req[0], slot }, 5, cancellationToken);
-        if (!LogitechHidppProtocol.MatchesRequestHeader(resp, slot, 0x00, 0x00) || resp is null || resp.Length < 5)
+        var resp = await _hid.SendOutputAndReadAsync(devicePath, req, 180, new[] { req[0], slot }, 5, cancellationToken);
+        if (resp is null || LogitechHidppProtocol.IsErrorResponse(resp))
+        {
+            return -1;
+        }
+
+        if (!LogitechHidppProtocol.MatchesRequestHeader(resp, slot, 0x00, 0x00) || resp.Length < 5)
         {
             return 0;
         }
@@ -384,15 +397,15 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
         try
         {
             var nameFeatureIdx = await QueryFeatureIndexAsync(devicePath, slot, LogitechHidppProtocol.FeatureDeviceName, useLong, cancellationToken);
-            if (nameFeatureIdx == 0)
+            if (nameFeatureIdx <= 0)
             {
                 return null;
             }
 
             // Function 0: GetCount -> byte 4 为名称总长度
-            var lenReq = LogitechHidppProtocol.BuildFeatureCallPacket(slot, nameFeatureIdx, 0x00, useLong);
+            var lenReq = LogitechHidppProtocol.BuildFeatureCallPacket(slot, (byte)nameFeatureIdx, 0x00, useLong);
             var lenResp = await _hid.SendOutputAndReadAsync(devicePath, lenReq, 220, new[] { lenReq[0], slot }, 5, cancellationToken);
-            if (!LogitechHidppProtocol.MatchesRequestHeader(lenResp, slot, nameFeatureIdx, 0x00) || lenResp is null || lenResp.Length < 5)
+            if (!LogitechHidppProtocol.MatchesRequestHeader(lenResp, slot, (byte)nameFeatureIdx, 0x00) || lenResp is null || lenResp.Length < 5)
             {
                 return null;
             }
@@ -407,9 +420,9 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
             var chunkSize = useLong ? 16 : 3;
             for (var offset = 0; offset < totalLen; offset += chunkSize)
             {
-                var chunkReq = LogitechHidppProtocol.BuildFeatureCallPacket(slot, nameFeatureIdx, 0x01, useLong, (byte)offset);
+                var chunkReq = LogitechHidppProtocol.BuildFeatureCallPacket(slot, (byte)nameFeatureIdx, 0x01, useLong, (byte)offset);
                 var chunkResp = await _hid.SendOutputAndReadAsync(devicePath, chunkReq, 220, new[] { chunkReq[0], slot }, 5, cancellationToken);
-                if (!LogitechHidppProtocol.MatchesRequestHeader(chunkResp, slot, nameFeatureIdx, 0x01) || chunkResp is null)
+                if (!LogitechHidppProtocol.MatchesRequestHeader(chunkResp, slot, (byte)nameFeatureIdx, 0x01) || chunkResp is null)
                 {
                     break;
                 }
