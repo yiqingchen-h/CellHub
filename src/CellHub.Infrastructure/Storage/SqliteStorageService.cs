@@ -76,6 +76,18 @@ public sealed class SqliteStorageService : IStorageService
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = sql;
             await cmd.ExecuteNonQueryAsync(cancellationToken);
+
+            // V1.1 轻量增量表结构迁移：为已有数据库平滑补充 mute_full_notification 列
+            try
+            {
+                await using var alterCmd = conn.CreateCommand();
+                alterCmd.CommandText = "ALTER TABLE device_preferences ADD COLUMN mute_full_notification INTEGER NOT NULL DEFAULT 0;";
+                await alterCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch (SqliteException)
+            {
+                // 列已存在时忽略
+            }
         }
         finally
         {
@@ -199,7 +211,8 @@ public sealed class SqliteStorageService : IStorageService
         await using var prefCmd = conn.CreateCommand();
         prefCmd.CommandText = """
             SELECT device_id, custom_name, custom_category, is_pinned, is_hidden,
-                   low_battery_threshold, mute_notification, sort_order, device_group_id
+                   low_battery_threshold, mute_notification, sort_order, device_group_id,
+                   mute_full_notification
             FROM device_preferences;
             """;
 
@@ -216,7 +229,8 @@ public sealed class SqliteStorageService : IStorageService
                 LowBatteryThreshold = reader.IsDBNull(5) ? null : reader.GetInt32(5),
                 MuteLowBatteryNotification = reader.GetInt32(6) != 0,
                 SortOrder = reader.GetInt32(7),
-                DeviceGroupId = reader.IsDBNull(8) ? null : reader.GetString(8)
+                DeviceGroupId = reader.IsDBNull(8) ? null : reader.GetString(8),
+                MuteFullBatteryNotification = reader.FieldCount > 9 && !reader.IsDBNull(9) && reader.GetInt32(9) != 0
             };
             prefMap[pref.DeviceId] = pref;
         }
@@ -284,10 +298,11 @@ public sealed class SqliteStorageService : IStorageService
             cmd.CommandText = """
                 INSERT INTO device_preferences (
                     device_id, custom_name, custom_category, is_pinned, is_hidden,
-                    low_battery_threshold, mute_notification, sort_order, device_group_id
+                    low_battery_threshold, mute_notification, sort_order, device_group_id,
+                    mute_full_notification
                 ) VALUES (
                     $id, $name, $category, $pinned, $hidden,
-                    $threshold, $mute, $sort, $groupId
+                    $threshold, $mute, $sort, $groupId, $muteFull
                 )
                 ON CONFLICT(device_id) DO UPDATE SET
                     custom_name = excluded.custom_name,
@@ -297,7 +312,8 @@ public sealed class SqliteStorageService : IStorageService
                     low_battery_threshold = excluded.low_battery_threshold,
                     mute_notification = excluded.mute_notification,
                     sort_order = excluded.sort_order,
-                    device_group_id = excluded.device_group_id;
+                    device_group_id = excluded.device_group_id,
+                    mute_full_notification = excluded.mute_full_notification;
                 """;
 
             cmd.Parameters.AddWithValue("$id", preference.DeviceId);
@@ -309,6 +325,7 @@ public sealed class SqliteStorageService : IStorageService
             cmd.Parameters.AddWithValue("$mute", preference.MuteLowBatteryNotification ? 1 : 0);
             cmd.Parameters.AddWithValue("$sort", preference.SortOrder);
             cmd.Parameters.AddWithValue("$groupId", (object?)preference.DeviceGroupId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$muteFull", preference.MuteFullBatteryNotification ? 1 : 0);
 
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -371,6 +388,60 @@ public sealed class SqliteStorageService : IStorageService
         }
     }
 
+    public async Task<IReadOnlyList<BatteryHistoryPoint>> QueryHistoryAsync(
+        IEnumerable<string> deviceIds,
+        DateTimeOffset fromUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = deviceIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (ids.Count == 0)
+        {
+            return Array.Empty<BatteryHistoryPoint>();
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var results = new List<BatteryHistoryPoint>();
+            await using var conn = new SqliteConnection(ConnectionString);
+            await conn.OpenAsync(cancellationToken);
+
+            var paramNames = ids.Select((_, i) => $"$id{i}").ToList();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                SELECT id, device_id, percentage, charging_state, timestamp_utc
+                FROM battery_history
+                WHERE device_id IN ({string.Join(", ", paramNames)})
+                  AND timestamp_utc >= $fromUtc
+                ORDER BY timestamp_utc ASC;
+                """;
+
+            for (var i = 0; i < ids.Count; i++)
+            {
+                cmd.Parameters.AddWithValue(paramNames[i], ids[i]);
+            }
+
+            cmd.Parameters.AddWithValue("$fromUtc", fromUtc.ToString("O"));
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                results.Add(new BatteryHistoryPoint(
+                    reader.GetInt64(0),
+                    reader.GetString(1),
+                    reader.GetInt32(2),
+                    (ChargingState)reader.GetInt32(3),
+                    DateTimeOffset.Parse(reader.GetString(4))));
+            }
+
+            return results;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task PruneStaleDevicesAsync(int retentionDays, CancellationToken cancellationToken = default)
     {
         if (retentionDays <= 0)
@@ -382,6 +453,7 @@ public sealed class SqliteStorageService : IStorageService
         try
         {
             var cutoff = DateTimeOffset.UtcNow.AddDays(-retentionDays).ToString("O");
+            var historyCutoff = DateTimeOffset.UtcNow.AddDays(-90).ToString("O");
             await using var conn = new SqliteConnection(ConnectionString);
             await conn.OpenAsync(cancellationToken);
 
@@ -392,8 +464,10 @@ public sealed class SqliteStorageService : IStorageService
                   AND device_id NOT IN (
                       SELECT device_id FROM device_preferences WHERE is_pinned = 1
                   );
+                DELETE FROM battery_history WHERE timestamp_utc < $historyCutoff;
                 """;
             cmd.Parameters.AddWithValue("$cutoff", cutoff);
+            cmd.Parameters.AddWithValue("$historyCutoff", historyCutoff);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
         finally

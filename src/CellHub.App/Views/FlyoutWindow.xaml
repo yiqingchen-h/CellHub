@@ -27,12 +27,23 @@
             <Border Margin="0,0,0,10"
                     Padding="14,12"
                     CornerRadius="18"
+                    Cursor="Hand"
                     Opacity="{Binding CardOpacity}"
                     Background="{DynamicResource M3CardBrush}"
                     BorderBrush="{DynamicResource M3BorderBrush}"
-                    BorderThickness="1">
+                    BorderThickness="1"
+                    ToolTip="点击查看该设备的历史电量曲线与续航统计">
+                <Border.InputBindings>
+                    <MouseBinding MouseAction="LeftClick"
+                                  Command="{Binding DataContext.OpenAnalyticsCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  CommandParameter="{Binding}" />
+                </Border.InputBindings>
                 <Border.ContextMenu>
                     <ContextMenu>
+                        <MenuItem Header="查看电量历史曲线与续航"
+                                  Command="{Binding DataContext.OpenAnalyticsCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                  CommandParameter="{Binding}" />
+                        <Separator />
                         <MenuItem Header="置顶 / 取消置顶"
                                   Command="{Binding DataContext.TogglePinCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                   CommandParameter="{Binding}" />

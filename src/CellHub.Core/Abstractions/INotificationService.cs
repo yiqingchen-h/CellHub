@@ -10,6 +10,9 @@ public interface INotificationService
     /// <summary>发送低电量通知</summary>
     void NotifyLowBattery(DeviceEntity device, int percentage, int threshold);
 
+    /// <summary>发送满电完成通知</summary>
+    void NotifyFullBattery(DeviceEntity device);
+
     /// <summary>发送一般状态提示</summary>
     void NotifyInfo(string title, string message);
 }

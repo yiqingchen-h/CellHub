@@ -23,6 +23,13 @@ public sealed class ToastNotificationService : INotificationService
         _tray.ShowBalloon(title, message, ToolTipIcon.Warning);
     }
 
+    public void NotifyFullBattery(DeviceEntity device)
+    {
+        var title = $"外设已充满：{device.DisplayName}";
+        var message = "电量已达到 100%，可放心拔下充电线。";
+        _tray.ShowBalloon(title, message, ToolTipIcon.Info);
+    }
+
     public void NotifyInfo(string title, string message)
     {
         _tray.ShowBalloon(title, message, ToolTipIcon.Info);

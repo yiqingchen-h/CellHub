@@ -33,6 +33,8 @@ public sealed class DeviceCardViewModel
     public double CardOpacity => IsOnline ? 1.0 : 0.58;
     public string? GroupTag => string.IsNullOrWhiteSpace(Entity.Preference.DeviceGroupId) ? null : $"[组: {Entity.Preference.DeviceGroupId}]";
     public bool HasGroupTag => !string.IsNullOrWhiteSpace(GroupTag);
+    public string? ShortEstimateText { get; }
+    public string GroupKey => Group?.GroupKey ?? DeviceGroupingHelper.ResolveGroupKey(Entity);
 
     public int PrimaryPercentageValue => Entity.PrimaryPercentage ?? 0;
     public string PercentageText => Entity.PrimaryPercentage.HasValue ? $"{Entity.PrimaryPercentage.Value}%" : "--";
@@ -63,10 +65,15 @@ public sealed class DeviceCardViewModel
                     ? $"充电中 · {rel}"
                     : (Entity.IsFull ? $"已充满 · {rel}" : $"在线 · {rel}"));
 
+            if (Entity.IsOnline && !string.IsNullOrWhiteSpace(ShortEstimateText) && !baseText.Contains(ShortEstimateText))
+            {
+                baseText = $"{baseText} · {ShortEstimateText}";
+            }
+
             if (Group is { ChannelCount: > 1 })
             {
                 var channels = string.Join(" / ", Group.Members.Select(m => FormatTransport(m.Transport)).Distinct());
-                return $"{baseText} · 已合并 {Group.ChannelCount} 通道 ({channels})";
+                return $"{baseText} · {Group.ChannelCount}通道({channels})";
             }
 
             return baseText;
@@ -77,10 +84,11 @@ public sealed class DeviceCardViewModel
     public bool HasMultipleComponents => Components.Count > 1;
     public IReadOnlyList<ComponentBadgeViewModel> Components { get; }
 
-    public DeviceCardViewModel(DeviceEntity entity, int effectiveLowThreshold, MergedDeviceGroup? group = null)
+    public DeviceCardViewModel(DeviceEntity entity, int effectiveLowThreshold, MergedDeviceGroup? group = null, string? shortEstimateText = null)
     {
         Entity = entity;
         Group = group;
+        ShortEstimateText = shortEstimateText;
         BatteryBrush = ResolveBatteryBrush(entity.PrimaryPercentage, entity.IsOnline, entity.IsCharging, effectiveLowThreshold);
 
         Components = entity.Components.Select(c => new ComponentBadgeViewModel

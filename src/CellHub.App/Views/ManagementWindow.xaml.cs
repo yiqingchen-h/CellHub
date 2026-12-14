@@ -21,8 +21,28 @@ public partial class ManagementWindow : FluentWindow
             vm.SelectedTabIndex = tabIndex;
             vm.RefreshDeviceList();
             vm.RefreshExtensionsList();
+            if (tabIndex == 4)
+            {
+                _ = vm.LoadAnalyticsAsync();
+            }
         }
 
+        ShowAndActivate();
+    }
+
+    public void OpenAnalyticsForGroup(string groupKey)
+    {
+        if (DataContext is ManagementViewModel vm)
+        {
+            vm.RefreshDeviceList();
+            vm.SelectAnalyticsGroupAndOpen(groupKey);
+        }
+
+        ShowAndActivate();
+    }
+
+    private void ShowAndActivate()
+    {
         if (!IsVisible)
         {
             Show();

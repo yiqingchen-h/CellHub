@@ -25,6 +25,9 @@ public sealed class DevicePreference
     /// <summary>是否关闭此设备的低电量提醒</summary>
     public bool MuteLowBatteryNotification { get; set; }
 
+    /// <summary>是否关闭此设备的满电提醒（适合长期插着充电线的设备）</summary>
+    public bool MuteFullBatteryNotification { get; set; }
+
     /// <summary>排序权重（越小越靠前）</summary>
     public int SortOrder { get; set; } = 100;
 

@@ -16,6 +16,7 @@
             <conv:InverseBoolConverter x:Key="InverseBool" />
             <conv:IntEqualsConverter x:Key="IntEquals" />
             <conv:IntToVisibilityConverter x:Key="IntToVis" />
+            <conv:EnumEqualsConverter x:Key="EnumEquals" />
         </ResourceDictionary>
     </Application.Resources>
 </Application>

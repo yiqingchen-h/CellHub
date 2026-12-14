@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using CellHub.Core.Abstractions;
 using CellHub.Core.Models;
+using CellHub.Extensions.Analytics;
 using CellHub.Infrastructure.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -8,12 +10,14 @@ using CommunityToolkit.Mvvm.Input;
 namespace CellHub.App.ViewModels;
 
 /// <summary>
-/// Material 3 托盘快捷弹窗面板 ViewModel（支持在线设备直出 + 休眠/离线设备可折叠收纳）
+/// Material 3 托盘快捷弹窗面板 ViewModel（支持在线设备直出、续航估算摘要、点击直达历史曲线与休眠/离线折叠收纳）
 /// </summary>
 public sealed partial class FlyoutViewModel : ObservableObject
 {
     private readonly IDeviceRegistry _registry;
+    private readonly IStorageService _storage;
     private readonly AppPaths _paths;
+    private readonly ConcurrentDictionary<string, (string? ShortText, DateTimeOffset ComputedUtc)> _estimateCache = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lastAutoRefreshUtc = DateTimeOffset.MinValue;
 
     public ObservableCollection<DeviceCardViewModel> OnlineDevices { get; } = new();
@@ -44,10 +48,12 @@ public sealed partial class FlyoutViewModel : ObservableObject
     private string _offlineToggleText = "休眠 / 离线";
 
     public event EventHandler<int>? RequestOpenManagementTab;
+    public event EventHandler<string>? RequestOpenAnalyticsForGroup;
 
-    public FlyoutViewModel(IDeviceRegistry registry, AppPaths paths)
+    public FlyoutViewModel(IDeviceRegistry registry, IStorageService storage, AppPaths paths)
     {
         _registry = registry;
+        _storage = storage;
         _paths = paths;
         FooterText = _paths.IsPortableMode ? "便携模式 · data/" : "AppData 模式";
 
@@ -81,7 +87,8 @@ public sealed partial class FlyoutViewModel : ObservableObject
         {
             var dev = group.Primary;
             var threshold = dev.Preference.LowBatteryThreshold ?? settings.GlobalLowBatteryThreshold;
-            var card = new DeviceCardViewModel(dev, threshold, group);
+            string? cachedEstimate = _estimateCache.TryGetValue(group.GroupKey, out var entry) ? entry.ShortText : null;
+            var card = new DeviceCardViewModel(dev, threshold, group, cachedEstimate);
             if (group.IsOnline)
             {
                 OnlineDevices.Add(card);
@@ -91,6 +98,9 @@ public sealed partial class FlyoutViewModel : ObservableObject
                 OfflineDevices.Add(card);
             }
         }
+
+        // 后台节流异步更新在线设备的续航估算摘要（不阻塞弹窗弹出）
+        _ = UpdateEstimatesInBackgroundAsync(mergedGroups.Where(g => g.IsOnline).ToList());
 
         HasOnlineDevices = OnlineDevices.Count > 0;
         HasOfflineDevices = OfflineDevices.Count > 0;
@@ -169,6 +179,50 @@ public sealed partial class FlyoutViewModel : ObservableObject
         RequestOpenManagementTab?.Invoke(this, tab);
     }
 
+    [RelayCommand]
+    private void OpenAnalytics(DeviceCardViewModel? card)
+    {
+        if (card is null) return;
+        RequestOpenAnalyticsForGroup?.Invoke(this, card.GroupKey);
+    }
+
+    private async Task UpdateEstimatesInBackgroundAsync(IReadOnlyList<MergedDeviceGroup> onlineGroups)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var changed = false;
+
+        foreach (var g in onlineGroups)
+        {
+            if (_estimateCache.TryGetValue(g.GroupKey, out var prev) && (now - prev.ComputedUtc) < TimeSpan.FromSeconds(45))
+            {
+                continue;
+            }
+
+            try
+            {
+                var ids = g.Members.Select(m => m.DeviceId).ToList();
+                var history = await _storage.QueryHistoryAsync(ids, now.AddDays(-7));
+                var summary = BatteryAnalyticsCalculator.Analyze(history, g.Primary.PrimaryPercentage, g.Primary.IsCharging, now);
+                var nextText = summary.ShortEstimateText;
+                if (!string.Equals(prev.ShortText, nextText, StringComparison.Ordinal))
+                {
+                    changed = true;
+                }
+
+                _estimateCache[g.GroupKey] = (nextText, now);
+            }
+            catch
+            {
+                // 忽略单个设备的估算异常
+            }
+        }
+
+        if (changed)
+        {
+            System.Windows.Application.Current?.Dispatcher.Invoke(RebuildList);
+        }
+    }
+
     private static DevicePreference ClonePreference(DevicePreference src, string deviceId) => new()
     {
         DeviceId = deviceId,
@@ -178,6 +232,7 @@ public sealed partial class FlyoutViewModel : ObservableObject
         IsHidden = src.IsHidden,
         LowBatteryThreshold = src.LowBatteryThreshold,
         MuteLowBatteryNotification = src.MuteLowBatteryNotification,
+        MuteFullBatteryNotification = src.MuteFullBatteryNotification,
         SortOrder = src.SortOrder,
         DeviceGroupId = src.DeviceGroupId
     };

@@ -8,6 +8,9 @@ public sealed class AppSettings
     /// <summary>是否启用低电量系统通知</summary>
     public bool EnableLowBatteryNotifications { get; set; } = true;
 
+    /// <summary>是否启用充电完成（100%）系统通知（仅真实从 &lt;95% 充至 100% 时触发一次，长期插线不误报）</summary>
+    public bool EnableFullBatteryNotifications { get; set; } = true;
+
     /// <summary>全局默认低电量阈值（百分比）</summary>
     public int GlobalLowBatteryThreshold { get; set; } = 20;
 

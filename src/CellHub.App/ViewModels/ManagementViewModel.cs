@@ -3,11 +3,24 @@ using System.Diagnostics;
 using System.IO;
 using CellHub.Core.Abstractions;
 using CellHub.Core.Models;
+using CellHub.Extensions.Analytics;
 using CellHub.Infrastructure.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace CellHub.App.ViewModels;
+
+/// <summary>
+/// 电量分析页下拉列表中的逻辑设备选项（按三模合并后的设备展示）
+/// </summary>
+public sealed class AnalyticsDeviceOption
+{
+    public required MergedDeviceGroup Group { get; init; }
+    public string GroupKey => Group.GroupKey;
+    public string DisplayName => Group.DisplayName;
+    public string SummaryLabel => $"{Group.DisplayName} ({(Group.Primary.PrimaryPercentage.HasValue ? $"{Group.Primary.PrimaryPercentage}%" : "--")})";
+    public override string ToString() => SummaryLabel;
+}
 
 /// <summary>
 /// 扩展中心条目展示模型
@@ -54,6 +67,7 @@ public sealed partial class ManagementViewModel : ObservableObject
     private readonly IDeviceRegistry _registry;
     private readonly IExtensionManager _extensions;
     private readonly IDeviceProbeService _probe;
+    private readonly IStorageService _storage;
     private readonly AppPaths _paths;
 
     #region 导航与状态
@@ -87,6 +101,9 @@ public sealed partial class ManagementViewModel : ObservableObject
 
     [ObservableProperty]
     private bool _editMuteNotification;
+
+    [ObservableProperty]
+    private bool _editMuteFullNotification;
 
     [ObservableProperty]
     private string _editThresholdText = string.Empty;
@@ -171,6 +188,9 @@ public sealed partial class ManagementViewModel : ObservableObject
     private bool _enableLowBatteryNotifications;
 
     [ObservableProperty]
+    private bool _enableFullBatteryNotifications;
+
+    [ObservableProperty]
     private int _globalLowBatteryThreshold;
 
     [ObservableProperty]
@@ -200,17 +220,55 @@ public sealed partial class ManagementViewModel : ObservableObject
 
     #endregion
 
+    #region Tab 4: 电量历史曲线与续航分析 (V1.1)
+
+    public ObservableCollection<AnalyticsDeviceOption> AnalyticsDevices { get; } = new();
+
+    [ObservableProperty]
+    private AnalyticsDeviceOption? _selectedAnalyticsDevice;
+
+    [ObservableProperty]
+    private BatteryChartRange _selectedAnalyticsRange = BatteryChartRange.Last24Hours;
+
+    [ObservableProperty]
+    private IReadOnlyList<BatteryHistoryPoint> _analyticsHistoryPoints = Array.Empty<BatteryHistoryPoint>();
+
+    [ObservableProperty]
+    private int _analyticsLowThreshold = 20;
+
+    [ObservableProperty]
+    private string _analyticsEstimateTitle = "预估剩余续航";
+
+    [ObservableProperty]
+    private string _analyticsEstimateValue = "续航学习中";
+
+    [ObservableProperty]
+    private string _analyticsDrainRateText = "--";
+
+    [ObservableProperty]
+    private string _analyticsLastFullText = "暂无记录";
+
+    [ObservableProperty]
+    private string _analyticsCyclesAndMinText = "0 次 · 最低 --";
+
+    [ObservableProperty]
+    private string _analyticsSampleCaption = "选择任意设备查看充放电历史曲线与耗电统计";
+
+    #endregion
+
     public event EventHandler<string>? ThemeApplyRequested;
 
     public ManagementViewModel(
         IDeviceRegistry registry,
         IExtensionManager extensions,
         IDeviceProbeService probe,
+        IStorageService storage,
         AppPaths paths)
     {
         _registry = registry;
         _extensions = extensions;
         _probe = probe;
+        _storage = storage;
         _paths = paths;
 
         _registry.DevicesChanged += (_, _) => System.Windows.Application.Current?.Dispatcher.Invoke(RefreshDeviceList);
@@ -230,6 +288,7 @@ public sealed partial class ManagementViewModel : ObservableObject
             EditIsPinned = false;
             EditIsHidden = false;
             EditMuteNotification = false;
+            EditMuteFullNotification = false;
             EditThresholdText = string.Empty;
             EditDeviceGroupId = string.Empty;
             return;
@@ -241,6 +300,7 @@ public sealed partial class ManagementViewModel : ObservableObject
         EditIsPinned = p.IsPinned;
         EditIsHidden = p.IsHidden;
         EditMuteNotification = p.MuteLowBatteryNotification;
+        EditMuteFullNotification = p.MuteFullBatteryNotification;
         EditThresholdText = p.LowBatteryThreshold?.ToString() ?? string.Empty;
         EditDeviceGroupId = p.DeviceGroupId ?? string.Empty;
     }
@@ -251,6 +311,28 @@ public sealed partial class ManagementViewModel : ObservableObject
         if (value == 2 && _rawHidCache.Count == 0 && !IsProbing)
         {
             _ = ScanHardwareProbeCommand.ExecuteAsync(null);
+        }
+
+        // 切到“电量分析”页时加载当前选中设备的历史曲线与统计
+        if (value == 4)
+        {
+            _ = LoadAnalyticsAsync();
+        }
+    }
+
+    partial void OnSelectedAnalyticsDeviceChanged(AnalyticsDeviceOption? value)
+    {
+        if (SelectedTabIndex == 4 && value is not null)
+        {
+            _ = LoadAnalyticsAsync();
+        }
+    }
+
+    partial void OnSelectedAnalyticsRangeChanged(BatteryChartRange value)
+    {
+        if (SelectedTabIndex == 4)
+        {
+            _ = LoadAnalyticsAsync();
         }
     }
 
@@ -317,6 +399,108 @@ public sealed partial class ManagementViewModel : ObservableObject
         {
             SelectedDevice = AllDevices.FirstOrDefault(d => d.DeviceId == currentSelectedId);
         }
+
+        // 同步刷新电量分析页的逻辑合并设备列表
+        var currentGroupKey = SelectedAnalyticsDevice?.GroupKey;
+        var mergedGroups = DeviceGroupingHelper.MergeDevices(_registry.Devices.Where(d => !d.Preference.IsHidden));
+        AnalyticsDevices.Clear();
+        foreach (var g in mergedGroups)
+        {
+            AnalyticsDevices.Add(new AnalyticsDeviceOption { Group = g });
+        }
+
+        SelectedAnalyticsDevice = (!string.IsNullOrWhiteSpace(currentGroupKey)
+                ? AnalyticsDevices.FirstOrDefault(a => string.Equals(a.GroupKey, currentGroupKey, StringComparison.OrdinalIgnoreCase))
+                : null)
+            ?? AnalyticsDevices.FirstOrDefault();
+    }
+
+    public void SelectAnalyticsGroupAndOpen(string groupKey)
+    {
+        var match = AnalyticsDevices.FirstOrDefault(a => string.Equals(a.GroupKey, groupKey, StringComparison.OrdinalIgnoreCase))
+            ?? AnalyticsDevices.FirstOrDefault();
+        if (match is not null)
+        {
+            SelectedAnalyticsDevice = match;
+        }
+
+        SelectedTabIndex = 4;
+        _ = LoadAnalyticsAsync();
+    }
+
+    [RelayCommand]
+    private void SetAnalyticsRange(string? rangeName)
+    {
+        if (Enum.TryParse<BatteryChartRange>(rangeName, true, out var parsed))
+        {
+            SelectedAnalyticsRange = parsed;
+        }
+    }
+
+    [RelayCommand]
+    public async Task LoadAnalyticsAsync()
+    {
+        var option = SelectedAnalyticsDevice ?? AnalyticsDevices.FirstOrDefault();
+        if (option is null)
+        {
+            AnalyticsHistoryPoints = Array.Empty<BatteryHistoryPoint>();
+            AnalyticsEstimateValue = "暂无设备";
+            AnalyticsDrainRateText = "--";
+            AnalyticsLastFullText = "暂无记录";
+            AnalyticsCyclesAndMinText = "0 次 · 最低 --";
+            AnalyticsSampleCaption = "连接外设后将自动积累电量历史曲线";
+            return;
+        }
+
+        if (SelectedAnalyticsDevice is null)
+        {
+            SelectedAnalyticsDevice = option;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var rangeSpan = SelectedAnalyticsRange switch
+        {
+            BatteryChartRange.Last7Days => TimeSpan.FromDays(7),
+            BatteryChartRange.Last30Days => TimeSpan.FromDays(30),
+            _ => TimeSpan.FromHours(24)
+        };
+
+        var memberIds = option.Group.Members.Select(m => m.DeviceId).ToList();
+        var rangePoints = await _storage.QueryHistoryAsync(memberIds, now - rangeSpan);
+        // 续航估算始终使用至少近 7 天的活跃历史点以保证稳定
+        var estimatePoints = SelectedAnalyticsRange == BatteryChartRange.Last24Hours
+            ? await _storage.QueryHistoryAsync(memberIds, now.AddDays(-7))
+            : rangePoints;
+
+        var primary = option.Group.Primary;
+        var summary = BatteryAnalyticsCalculator.Analyze(estimatePoints, primary.PrimaryPercentage, primary.IsCharging, now);
+        var rangeSummary = BatteryAnalyticsCalculator.Analyze(rangePoints, primary.PrimaryPercentage, primary.IsCharging, now);
+
+        AnalyticsHistoryPoints = rangePoints;
+        AnalyticsLowThreshold = primary.Preference.LowBatteryThreshold ?? _registry.Settings.GlobalLowBatteryThreshold;
+        AnalyticsEstimateTitle = summary.IsChargingEstimate ? "预估充满时间" : "预估剩余续航";
+        AnalyticsEstimateValue = summary.EstimateDisplayText;
+        AnalyticsDrainRateText = summary.AverageDrainRatePerHour.HasValue
+            ? $"{summary.AverageDrainRatePerHour.Value:F1}% / 小时"
+            : "样本积累中";
+
+        var fullUtc = rangeSummary.LastFullChargeUtc ?? summary.LastFullChargeUtc;
+        AnalyticsLastFullText = fullUtc.HasValue
+            ? FormatRelativeAgo(fullUtc.Value)
+            : "近期未满电";
+
+        var minStr = rangeSummary.LowestPercentageInRange.HasValue ? $"{rangeSummary.LowestPercentageInRange.Value}%" : "--";
+        AnalyticsCyclesAndMinText = $"{rangeSummary.ChargeCycleCount} 次 · 最低 {minStr}";
+        AnalyticsSampleCaption = $"{option.DisplayName} · 当前时间范围内共记录 {rangePoints.Count} 个历史采样点（悬停曲线可查看精确时刻）";
+    }
+
+    private static string FormatRelativeAgo(DateTimeOffset utc)
+    {
+        var diff = DateTimeOffset.UtcNow - utc;
+        if (diff.TotalMinutes < 2) return "刚刚充满";
+        if (diff.TotalMinutes < 60) return $"{(int)diff.TotalMinutes} 分钟前";
+        if (diff.TotalHours < 48) return $"{(int)diff.TotalHours} 小时前";
+        return $"{(int)diff.TotalDays} 天前";
     }
 
     public void RefreshExtensionsList()
@@ -338,6 +522,7 @@ public sealed partial class ManagementViewModel : ObservableObject
     {
         var s = _registry.Settings;
         EnableLowBatteryNotifications = s.EnableLowBatteryNotifications;
+        EnableFullBatteryNotifications = s.EnableFullBatteryNotifications;
         GlobalLowBatteryThreshold = s.GlobalLowBatteryThreshold;
         NotificationCooldownMinutes = s.NotificationCooldownMinutes;
         PollingIntervalSeconds = s.PollingIntervalSeconds;
@@ -368,6 +553,7 @@ public sealed partial class ManagementViewModel : ObservableObject
             IsHidden = EditIsHidden,
             LowBatteryThreshold = threshold,
             MuteLowBatteryNotification = EditMuteNotification,
+            MuteFullBatteryNotification = EditMuteFullNotification,
             SortOrder = SelectedDevice.Entity.Preference.SortOrder,
             DeviceGroupId = string.IsNullOrWhiteSpace(EditDeviceGroupId) ? null : EditDeviceGroupId.Trim()
         };
@@ -595,6 +781,7 @@ public sealed partial class ManagementViewModel : ObservableObject
         var updated = new AppSettings
         {
             EnableLowBatteryNotifications = EnableLowBatteryNotifications,
+            EnableFullBatteryNotifications = EnableFullBatteryNotifications,
             GlobalLowBatteryThreshold = Math.Clamp(GlobalLowBatteryThreshold, 5, 80),
             NotificationCooldownMinutes = Math.Clamp(NotificationCooldownMinutes, 5, 1440),
             PollingIntervalSeconds = Math.Clamp(PollingIntervalSeconds, 10, 3600),

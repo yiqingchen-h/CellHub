@@ -22,6 +22,8 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
     private readonly ConcurrentDictionary<string, DevicePreference> _savedPreferences = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (int Percentage, ChargingState State, DateTimeOffset RecordedUtc)> _lastHistoryRecorded = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastLowBatteryNotifiedUtc = new(StringComparer.OrdinalIgnoreCase);
+    // 满电防误报状态机：仅记录在当前运行会话中确实观测到“电量 <= 94% 且处于充电中”的设备
+    private readonly ConcurrentDictionary<string, byte> _observedChargingBelowFull = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _pollGate = new(1, 1);
 
     private readonly List<IDeviceBatteryProvider> _subscribedPushProviders = new();
@@ -298,6 +300,44 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
             }
 
             EvaluateLowBatteryAlert(entity, primaryPct.Value);
+            EvaluateFullBatteryAlert(entity, primaryPct.Value);
+        }
+    }
+
+    private void EvaluateFullBatteryAlert(DeviceEntity device, int percentage)
+    {
+        if (!device.IsOnline || device.Preference.IsHidden)
+        {
+            return;
+        }
+
+        // 若未开启满电提醒或该设备被静音，清除追踪状态并不发通知
+        if (!Settings.EnableFullBatteryNotifications || device.Preference.MuteFullBatteryNotification)
+        {
+            _observedChargingBelowFull.TryRemove(device.DeviceId, out _);
+            return;
+        }
+
+        // 严格防误报：仅当亲眼观测到设备在 <=94% 时处于充电态，才记为一次真实充电过程
+        if (device.IsCharging && percentage <= 94)
+        {
+            _observedChargingBelowFull[device.DeviceId] = 1;
+            return;
+        }
+
+        // 若拔线放电，取消待触发的满电追踪
+        if (!device.IsCharging && !device.IsFull && percentage < 99)
+        {
+            _observedChargingBelowFull.TryRemove(device.DeviceId, out _);
+            return;
+        }
+
+        // 从真实充电过程跃迁至 100% / Full，且之前确实经历过 <=94% 充电，则精准触发一次满电通知
+        if ((percentage >= 100 || device.IsFull) &&
+            (device.IsCharging || device.IsFull) &&
+            _observedChargingBelowFull.TryRemove(device.DeviceId, out _))
+        {
+            _notification.NotifyFullBattery(device);
         }
     }
 

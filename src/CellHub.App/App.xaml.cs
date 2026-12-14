@@ -57,6 +57,12 @@ public partial class App : System.Windows.Application
                 _management.OpenTab(tab);
             };
 
+            flyoutVm.RequestOpenAnalyticsForGroup += (_, groupKey) =>
+            {
+                _flyout.HideFlyout();
+                _management.OpenAnalyticsForGroup(groupKey);
+            };
+
             managementVm.ThemeApplyRequested += (_, theme) => ApplyTheme(theme);
 
             _tray.LeftClick += (_, _) => Dispatcher.Invoke(() => _flyout.ToggleNearTray());

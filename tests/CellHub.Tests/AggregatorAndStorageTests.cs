@@ -131,7 +131,9 @@ public sealed class AggregatorAndStorageTests
     private sealed class RecordingNotificationService : INotificationService
     {
         public List<(string DeviceId, int Pct)> Alerts { get; } = new();
+        public List<string> FullAlerts { get; } = new();
         public void NotifyLowBattery(DeviceEntity device, int percentage, int threshold) => Alerts.Add((device.DeviceId, percentage));
+        public void NotifyFullBattery(DeviceEntity device) => FullAlerts.Add(device.DeviceId);
         public void NotifyInfo(string title, string message) { }
     }
 }

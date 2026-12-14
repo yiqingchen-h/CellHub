@@ -44,6 +44,12 @@ public interface IStorageService
     /// <summary>追加一条电量历史采样点</summary>
     Task AppendHistoryPointAsync(string deviceId, int percentage, ChargingState chargingState, DateTimeOffset timestampUtc, CancellationToken cancellationToken = default);
 
-    /// <summary>清理超出保留天数的未置顶离线设备</summary>
+    /// <summary>按一组逻辑设备通道 ID 联合查询指定起始时间后的历史电量采样点（按时间升序）</summary>
+    Task<IReadOnlyList<BatteryHistoryPoint>> QueryHistoryAsync(
+        IEnumerable<string> deviceIds,
+        DateTimeOffset fromUtc,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>清理超出保留天数的未置顶离线设备及过期历史点</summary>
     Task PruneStaleDevicesAsync(int retentionDays, CancellationToken cancellationToken = default);
 }
