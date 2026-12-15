@@ -18,6 +18,35 @@ public sealed class HidTransport : IHidTransport
     private readonly ConcurrentDictionary<string, (string ProductName, string Manufacturer)> _stringCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _slowVidPidCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
 
+    // 同一轮的并行驱动共享原始列表。接口探测仍按厂商筛选，避免打开无关设备。
+    private static readonly AsyncLocal<Scan?> CurrentScan = new();
+
+    private sealed class Scan : IDisposable
+    {
+        private readonly Scan? _previous = CurrentScan.Value;
+        internal readonly Lazy<HidDevice[]> Devices = new(() => DeviceList.Local.GetHidDevices().ToArray());
+        internal readonly Lazy<ILookup<int, HidDevice>> Index;
+        internal Scan() => Index = new(() => Devices.Value.ToLookup(d => d.VendorID));
+        internal readonly ConcurrentDictionary<string, Lazy<HidDeviceDescriptor>> Descriptors = new(StringComparer.OrdinalIgnoreCase);
+        public void Dispose() => CurrentScan.Value = _previous;
+    }
+
+    public static IDisposable BeginScan() => CurrentScan.Value = new Scan();
+
+    internal static IEnumerable<HidDevice> GetDevices(int? vendorId = null, int? productId = null)
+    {
+        if (CurrentScan.Value is not { } scan)
+            return DeviceList.Local.GetHidDevices(vendorId, productId);
+
+        var devices = vendorId.HasValue ? scan.Index.Value[vendorId.Value] : scan.Devices.Value;
+        return productId.HasValue ? devices.Where(d => d.ProductID == productId) : devices;
+    }
+
+    public static bool IsPresent(int vid, IReadOnlyCollection<int> pids)
+    {
+        return GetDevices(vid).Any(d => pids.Count == 0 || pids.Contains(d.ProductID));
+    }
+
     public IReadOnlyList<HidDeviceDescriptor> EnumerateDevices(int? vendorId = null, int? productId = null)
     {
         var results = new List<HidDeviceDescriptor>();
@@ -25,7 +54,7 @@ public sealed class HidTransport : IHidTransport
 
         try
         {
-            devices = DeviceList.Local.GetHidDevices(vendorId, productId);
+            devices = GetDevices(vendorId, productId).ToArray();
         }
         catch
         {
@@ -36,30 +65,9 @@ public sealed class HidTransport : IHidTransport
         {
             try
             {
-                var (usagePage, usage) = TryGetTopLevelUsage(dev);
-                var maxIn = SafeRead(() => dev.GetMaxInputReportLength(), 0);
-                var maxOut = SafeRead(() => dev.GetMaxOutputReportLength(), 0);
-                var maxFeat = SafeRead(() => dev.GetMaxFeatureReportLength(), 0);
-
-                // 必须先探测可共享打开性，再读取 USB 字符串描述符，避免休眠设备的慢字符串请求阻塞内核 CreateFile 队列
-                var (canOpen, openError) = ProbeOpenability(dev, usagePage, usage);
-                var (productName, manufacturer) = ReadDeviceStringsFast(dev);
-
-                results.Add(new HidDeviceDescriptor
-                {
-                    DevicePath = dev.DevicePath,
-                    VendorId = dev.VendorID,
-                    ProductId = dev.ProductID,
-                    ProductName = productName,
-                    Manufacturer = manufacturer,
-                    UsagePage = usagePage,
-                    Usage = usage,
-                    MaxInputReportLength = maxIn,
-                    MaxOutputReportLength = maxOut,
-                    MaxFeatureReportLength = maxFeat,
-                    CanOpenShared = canOpen,
-                    OpenError = openError
-                });
+                var scan = CurrentScan.Value;
+                results.Add(scan is null ? Describe(dev) : scan.Descriptors.GetOrAdd(dev.DevicePath,
+                    _ => new Lazy<HidDeviceDescriptor>(() => Describe(dev))).Value);
             }
             catch
             {
@@ -68,6 +76,35 @@ public sealed class HidTransport : IHidTransport
         }
 
         return results;
+    }
+
+    private HidDeviceDescriptor Describe(HidDevice dev)
+    {
+        var (usagePage, usage) = TryGetTopLevelUsage(dev);
+        var maxIn = SafeRead(() => dev.GetMaxInputReportLength(), 0);
+        var maxOut = SafeRead(() => dev.GetMaxOutputReportLength(), 0);
+        var maxFeat = SafeRead(() => dev.GetMaxFeatureReportLength(), 0);
+
+        // 必须先探测可共享打开性，再读取 USB 字符串描述符，避免休眠设备的慢字符串请求阻塞内核 CreateFile 队列
+        var (canOpen, openError) = ProbeOpenability(dev, usagePage, usage);
+        var (productName, manufacturer) = ReadDeviceStringsFast(dev);
+
+        return new HidDeviceDescriptor
+        {
+            DevicePath = dev.DevicePath,
+            ContainerId = DeviceContainer.FromHid(dev.DevicePath),
+            VendorId = dev.VendorID,
+            ProductId = dev.ProductID,
+            ProductName = productName,
+            Manufacturer = manufacturer,
+            UsagePage = usagePage,
+            Usage = usage,
+            MaxInputReportLength = maxIn,
+            MaxOutputReportLength = maxOut,
+            MaxFeatureReportLength = maxFeat,
+            CanOpenShared = canOpen,
+            OpenError = openError
+        };
     }
 
     /// <summary>
@@ -347,7 +384,7 @@ public sealed class HidTransport : IHidTransport
 
     private static HidDevice? FindByPath(string devicePath)
     {
-        return DeviceList.Local.GetHidDevices()
+        return GetDevices()
             .FirstOrDefault(d => string.Equals(d.DevicePath, devicePath, StringComparison.OrdinalIgnoreCase));
     }
 

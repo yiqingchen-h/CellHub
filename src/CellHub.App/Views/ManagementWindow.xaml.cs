@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using CellHub.App.ViewModels;
@@ -11,12 +10,13 @@ public partial class ManagementWindow : FluentWindow
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
-    private bool _allowClose;
+
 
     public ManagementWindow(ManagementViewModel viewModel)
     {
         InitializeComponent();
         DataContext = viewModel;
+        IsVisibleChanged += (_, _) => viewModel.IsWindowVisible = IsVisible;
     }
 
     public void OpenTab(int tabIndex)
@@ -25,7 +25,7 @@ public partial class ManagementWindow : FluentWindow
         {
             var wasSameTab = vm.SelectedTabIndex == tabIndex;
             vm.RefreshDeviceList();
-            vm.RefreshExtensionsList();
+            if (tabIndex == 1 && wasSameTab) vm.RefreshExtensionsList();
             vm.SelectedTabIndex = tabIndex;
             if (tabIndex == 4 && wasSameTab)
             {
@@ -75,21 +75,5 @@ public partial class ManagementWindow : FluentWindow
         Activate();
     }
 
-    public void ForceClose()
-    {
-        _allowClose = true;
-        Close();
-    }
-
-    private void OnWindowClosing(object? sender, CancelEventArgs e)
-    {
-        if (_allowClose)
-        {
-            return;
-        }
-
-        // 关闭管理窗口时仅隐藏回后台托盘，不中断电量监控
-        e.Cancel = true;
-        Hide();
-    }
+    public void ForceClose() => Close();
 }

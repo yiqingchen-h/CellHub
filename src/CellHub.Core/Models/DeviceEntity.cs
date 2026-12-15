@@ -1,5 +1,7 @@
 namespace CellHub.Core.Models;
 
+public enum MergeMode { Automatic, Named, Independent }
+
 /// <summary>
 /// 单设备的个性化配置（持久化）
 /// </summary>
@@ -31,8 +33,9 @@ public sealed class DevicePreference
     /// <summary>排序权重（越小越靠前）</summary>
     public int SortOrder { get; set; } = 100;
 
-    /// <summary>逻辑设备组 ID（为 V1.1 多模设备合并预留）</summary>
+    /// <summary>逻辑设备组 ID（用于指定分组）</summary>
     public string? DeviceGroupId { get; set; }
+    public MergeMode MergeMode { get; set; }
 }
 
 /// <summary>
@@ -59,7 +62,7 @@ public sealed class DeviceEntity
     /// <summary>最终展示分类</summary>
     public DeviceCategory DisplayCategory => Preference.CustomCategory ?? DetectedCategory;
 
-    /// <summary>逻辑设备组 ID（V1.1 预留）</summary>
+    /// <summary>逻辑设备组 ID</summary>
     public string? DeviceGroupId => Preference.DeviceGroupId;
 
     /// <summary>主要电量（取活跃非盒组件的最低值）</summary>

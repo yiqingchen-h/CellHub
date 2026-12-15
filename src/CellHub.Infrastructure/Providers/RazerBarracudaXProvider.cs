@@ -1,6 +1,7 @@
 using CellHub.Core.Abstractions;
 using CellHub.Core.Models;
 using HidSharp;
+using CellHub.Infrastructure.Hardware;
 
 namespace CellHub.Infrastructure.Providers;
 
@@ -237,26 +238,19 @@ public sealed class RazerBarracudaXProvider : IDeviceBatteryProvider
     private IReadOnlyList<BatterySnapshot> PollInternal(CancellationToken cancellationToken)
     {
         var results = new List<BatterySnapshot>();
-        HidDevice? target = null;
+        var targets = HidTransport.GetDevices(RazerBarracudaXProtocol.RazerVid)
+            .Where(d => (d.ProductID == RazerBarracudaXProtocol.PidMacronix || d.ProductID == RazerBarracudaXProtocol.PidYsTech) &&
+                SafeGetMaxOut(d) == RazerBarracudaXProtocol.ReportLength &&
+                SafeGetMaxIn(d) == RazerBarracudaXProtocol.ReportLength)
+            .GroupBy(d => (d.ProductID, Container: DeviceContainer.FromHid(d.DevicePath)));
+        foreach (var group in targets)
+            results.AddRange(PollReceiver(group.First(), group.Key.Container, cancellationToken));
+        return results;
+    }
 
-        try
-        {
-            target = DeviceList.Local.GetHidDevices(RazerBarracudaXProtocol.RazerVid)
-                .FirstOrDefault(d =>
-                    (d.ProductID == RazerBarracudaXProtocol.PidMacronix || d.ProductID == RazerBarracudaXProtocol.PidYsTech) &&
-                    SafeGetMaxOut(d) == RazerBarracudaXProtocol.ReportLength &&
-                    SafeGetMaxIn(d) == RazerBarracudaXProtocol.ReportLength);
-        }
-        catch
-        {
-            return results;
-        }
-
-        if (target is null)
-        {
-            return results;
-        }
-
+    private IReadOnlyList<BatterySnapshot> PollReceiver(HidDevice target, string? container, CancellationToken cancellationToken)
+    {
+        var results = new List<BatterySnapshot>();
         var reportId = target.ProductID == RazerBarracudaXProtocol.PidMacronix
             ? RazerBarracudaXProtocol.ReportIdMacronix
             : RazerBarracudaXProtocol.ReportIdYsTech;
@@ -338,6 +332,7 @@ public sealed class RazerBarracudaXProvider : IDeviceBatteryProvider
                     TimestampUtc = DateTimeOffset.UtcNow,
                     Metadata = new Dictionary<string, string>
                     {
+                        ["ContainerId"] = container ?? string.Empty,
                         ["VID"] = $"0x{target.VendorID:X4}",
                         ["PID"] = $"0x{target.ProductID:X4}",
                         ["Bridge"] = reportId == RazerBarracudaXProtocol.ReportIdMacronix ? "Macronix" : "YS-Tech"

@@ -127,6 +127,23 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
             .ToList();
     }
 
+    // 容器不同的同名设备必须保留至物理通道层；缺少标识时仅合并唯一候选。
+    internal static string? FindBluetoothChannel(IReadOnlyDictionary<string, BluetoothDeviceDescriptor> devices,
+        string address, string? container, string? name)
+    {
+        if (devices.ContainsKey(address)) return address;
+        if (container is not null)
+        {
+            var exact = devices.FirstOrDefault(pair => pair.Value.ContainerId == container).Key;
+            if (exact is not null) return exact;
+        }
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var matches = devices.Where(pair =>
+            (container is null || pair.Value.ContainerId is null) &&
+            string.Equals(pair.Value.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        return matches.Count == 1 ? matches[0].Key : null;
+    }
+
     public async Task<IReadOnlyList<BluetoothDeviceDescriptor>> EnumerateBluetoothDevicesAsync(CancellationToken cancellationToken = default)
     {
         var merged = new Dictionary<string, BluetoothDeviceDescriptor>(StringComparer.OrdinalIgnoreCase);
@@ -143,7 +160,7 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
         try
         {
             var classicSelector = BluetoothDevice.GetDeviceSelectorFromPairingState(true);
-            var classicInfos = await DeviceInformation.FindAllAsync(classicSelector).AsTask(cancellationToken);
+            var classicInfos = await DeviceInformation.FindAllAsync(classicSelector, new[] { DeviceContainer.Property }).AsTask(cancellationToken);
             foreach (var info in classicInfos)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -160,6 +177,7 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
                     {
                         merged[addr] = existing with
                         {
+                            ContainerId = DeviceContainer.FromInfo(info) ?? existing.ContainerId,
                             Name = string.IsNullOrWhiteSpace(cleanName) ? existing.Name : CleanBluetoothDeviceName(cleanName),
                             IsConnected = isConnected
                         };
@@ -180,7 +198,7 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
         try
         {
             var selector = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
-            var infos = await DeviceInformation.FindAllAsync(selector).AsTask(cancellationToken);
+            var infos = await DeviceInformation.FindAllAsync(selector, new[] { DeviceContainer.Property }).AsTask(cancellationToken);
 
             foreach (var info in infos)
             {
@@ -203,17 +221,15 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
                     }
 
                     var resolvedName = string.IsNullOrWhiteSpace(ble.Name) ? info.Name : ble.Name;
-                    var existingKey = merged.ContainsKey(addr)
-                        ? addr
-                        : merged.FirstOrDefault(kv =>
-                            !string.IsNullOrWhiteSpace(resolvedName) &&
-                            string.Equals(kv.Value.Name, resolvedName, StringComparison.OrdinalIgnoreCase)).Key;
+                    var container = DeviceContainer.FromInfo(info);
+                    var existingKey = FindBluetoothChannel(merged, addr, container, resolvedName);
 
                     if (!string.IsNullOrWhiteSpace(existingKey) && merged.TryGetValue(existingKey, out var existing))
                     {
                         // BLE 隐私随机地址变更时，优先合并到同一设备并采用实时 BLE GATT 读数
                         merged[existingKey] = existing with
                         {
+                            ContainerId = container ?? existing.ContainerId,
                             Name = string.IsNullOrWhiteSpace(resolvedName) ? existing.Name : resolvedName,
                             Address = isConnected ? addr : existing.Address,
                             IsConnected = isConnected || existing.IsConnected,
@@ -226,6 +242,7 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
                         merged[addr] = new BluetoothDeviceDescriptor
                         {
                             Id = $"ble:{addr}",
+                            ContainerId = container,
                             Name = string.IsNullOrWhiteSpace(ble.Name) ? info.Name : ble.Name,
                             Address = addr,
                             Channel = "BLE GATT 0x180F",
@@ -247,7 +264,7 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
 
         // 对开启 BLE 随机隐私地址导致同一设备出现多条记录的情况，按设备名合并（优先在线与 BLE GATT 实时读数）
         return merged.Values
-            .GroupBy(d => d.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(d => d.ContainerId ?? d.Name.Trim(), StringComparer.OrdinalIgnoreCase)
             .Select(g => g
                 .OrderByDescending(d => d.IsConnected)
                 .ThenByDescending(d => d.Channel.Contains("BLE GATT", StringComparison.OrdinalIgnoreCase))
@@ -479,6 +496,7 @@ public sealed class WindowsBluetoothService : IBluetoothTransport
                     {
                         Id = !string.IsNullOrWhiteSpace(formattedAddr) ? $"bt:{formattedAddr}" : $"bt:{instanceId}",
                         Name = name,
+                        ContainerId = DeviceContainer.FromNode(devData.DevInst),
                         Address = formattedAddr,
                         Channel = $"Windows PnP ({enumerator})",
                         IsConnected = isConnected,

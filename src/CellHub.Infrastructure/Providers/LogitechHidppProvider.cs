@@ -240,7 +240,7 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
         // 同一 PID 若同时暴露 20 字节 Long 接口与 7 字节 Short 接口，只选最优 Long 接口，避免重复扫描产生幽灵设备
         var candidates = hidDevices
             .Where(d => d.CanOpenShared && d.UsagePage == 0xFF00 && (d.MaxOutputReportLength >= 20 || d.MaxOutputReportLength >= 7))
-            .GroupBy(d => d.ProductId)
+            .GroupBy(d => (d.ProductId, d.ContainerId))
             .Select(g => g.OrderByDescending(d => d.MaxOutputReportLength >= 20 && d.MaxInputReportLength >= 20).First())
             .ToList();
 
@@ -274,7 +274,7 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
                     : (!string.IsNullOrWhiteSpace(dev.ProductName) ? dev.ProductName : $"Logitech {dev.ProductIdHex}");
 
                 var deviceId = $"logitech:{dev.ProductId:X4}:slot-{slot:X2}";
-                if (!seenIds.Add(deviceId))
+                if (!seenIds.Add(deviceId + dev.ContainerId))
                 {
                     continue;
                 }
@@ -291,6 +291,7 @@ public sealed class LogitechHidppProvider : IDeviceBatteryProvider
                     TimestampUtc = DateTimeOffset.UtcNow,
                     Metadata = new Dictionary<string, string>
                     {
+                        ["ContainerId"] = dev.ContainerId ?? string.Empty,
                         ["VID"] = dev.VendorIdHex,
                         ["PID"] = dev.ProductIdHex,
                         ["Slot"] = $"0x{slot:X2}",

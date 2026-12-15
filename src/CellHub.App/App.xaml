@@ -4,19 +4,4 @@
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
              xmlns:conv="clr-namespace:CellHub.App.Converters"
              ShutdownMode="OnExplicitShutdown">
-    <Application.Resources>
-        <ResourceDictionary>
-            <ResourceDictionary.MergedDictionaries>
-                <ui:ThemesDictionary Theme="Light" />
-                <ui:ControlsDictionary />
-                <ResourceDictionary Source="Themes/Material3Styles.xaml" />
-            </ResourceDictionary.MergedDictionaries>
-
-            <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
-            <conv:InverseBoolConverter x:Key="InverseBool" />
-            <conv:IntEqualsConverter x:Key="IntEquals" />
-            <conv:IntToVisibilityConverter x:Key="IntToVis" />
-            <conv:EnumEqualsConverter x:Key="EnumEquals" />
-        </ResourceDictionary>
-    </Application.Resources>
 </Application>

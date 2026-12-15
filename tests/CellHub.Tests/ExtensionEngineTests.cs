@@ -181,6 +181,19 @@ public sealed class ExtensionEngineTests
     }
 
     [Fact]
+    public void Bluetooth_ContainerIdentityPrecedesNameForRotatingAddresses()
+    {
+        var devices = new Dictionary<string, BluetoothDeviceDescriptor>
+        {
+            ["01"] = new() { Id = "01", Name = "同款", ContainerId = "A" }
+        };
+        Assert.Null(CellHub.Infrastructure.Hardware.WindowsBluetoothService.FindBluetoothChannel(devices, "02", "B", "同款"));
+        devices["02"] = new() { Id = "02", Name = "同款", ContainerId = "B" };
+        Assert.Equal("02", CellHub.Infrastructure.Hardware.WindowsBluetoothService.FindBluetoothChannel(devices, "03", "B", "同款"));
+        Assert.Null(CellHub.Infrastructure.Hardware.WindowsBluetoothService.FindBluetoothChannel(devices, "03", null, "同款"));
+    }
+
+    [Fact]
     public void DeviceGroupingHelper_AutoAndManualMergesTriModeChannels()
     {
         var kb24g = new DeviceEntity
@@ -237,6 +250,11 @@ public sealed class ExtensionEngineTests
         Assert.Equal(2, kbGroup.ChannelCount);
         Assert.Equal(95, kbGroup.Primary.PrimaryPercentage);
         Assert.Equal(TransportType.UsbReceiver24G, kbGroup.Primary.Transport);
+        kbBle.IsOnline = true;
+        kbBle.LastSeenUtc = kb24g.LastSeenUtc.AddSeconds(2);
+        var simultaneous = Assert.Single(DeviceGroupingHelper.MergeDevices(new[] { kb24g, kbBle }));
+        Assert.Equal(2, simultaneous.ChannelCount);
+        Assert.Same(kbBle, simultaneous.Primary);
 
         var rogGroup = merged.Single(g => g.Primary.DetectedCategory == DeviceCategory.Mouse);
         Assert.Equal(2, rogGroup.ChannelCount);

@@ -2,11 +2,13 @@
   <PropertyGroup>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\CellHub.App\CellHub.App.csproj" />
     <ProjectReference Include="..\..\src\CellHub.Core\CellHub.Core.csproj" />
     <ProjectReference Include="..\..\src\CellHub.Infrastructure\CellHub.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\CellHub.Extensions\CellHub.Extensions.csproj" />

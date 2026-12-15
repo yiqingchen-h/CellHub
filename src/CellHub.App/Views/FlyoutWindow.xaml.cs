@@ -22,6 +22,7 @@ public partial class FlyoutWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        IsVisibleChanged += (_, _) => viewModel.IsWindowVisible = IsVisible;
         SourceInitialized += OnSourceInitialized;
     }
 

@@ -24,6 +24,7 @@ public partial class App : System.Windows.Application
     private FlyoutWindow? _flyout;
     private ManagementWindow? _management;
     private IDeviceRegistry? _registry;
+    private HardwareChangeMonitor? _monitor;
     private AppPaths? _paths;
     private int _trayUpdateQueued;
 
@@ -59,31 +60,12 @@ public partial class App : System.Windows.Application
             _paths = _services!.GetRequiredService<AppPaths>();
             _registry = _services!.GetRequiredService<IDeviceRegistry>();
             _tray = _services!.GetRequiredService<TrayIconService>();
-            _flyout = _services!.GetRequiredService<FlyoutWindow>();
-            _management = _services!.GetRequiredService<ManagementWindow>();
-
-            var flyoutVm = _services!.GetRequiredService<FlyoutViewModel>();
-            var managementVm = _services!.GetRequiredService<ManagementViewModel>();
-
-            flyoutVm.RequestOpenManagementTab += (_, tab) =>
-            {
-                _flyout.HideFlyout();
-                _management.OpenTab(tab);
-            };
-
-            flyoutVm.RequestOpenAnalyticsForGroup += (_, groupKey) =>
-            {
-                _flyout.HideFlyout();
-                _management.OpenAnalyticsForGroup(groupKey);
-            };
-
-            managementVm.ThemeApplyRequested += (_, theme) => ApplyTheme(theme);
-
+            // 托盘模式不提前创建窗口和页面。
             // 全部使用非阻塞 BeginInvoke，杜绝 WinForms NotifyIcon 回调重入或与后台线程形成 Dispatcher 死锁
-            _tray.LeftClick += (_, _) => Dispatcher.BeginInvoke(() => _flyout.ToggleNearTray());
+            _tray.LeftClick += (_, _) => Dispatcher.BeginInvoke(() => GetFlyout().ToggleNearTray());
             _tray.RefreshRequested += (_, _) => _ = Task.Run(() => _registry.RefreshNowAsync());
-            _tray.OpenManagementRequested += (_, _) => Dispatcher.BeginInvoke(() => _management.OpenTab(0));
-            _tray.OpenProbeRequested += (_, _) => Dispatcher.BeginInvoke(() => _management.OpenTab(2));
+            _tray.OpenManagementRequested += (_, _) => Dispatcher.BeginInvoke(() => GetManagement().OpenTab(0));
+            _tray.OpenProbeRequested += (_, _) => Dispatcher.BeginInvoke(() => GetManagement().OpenTab(2));
             _tray.ExitRequested += (_, _) => Dispatcher.BeginInvoke(ShutdownApplication);
 
             _registry.DevicesChanged += (_, _) => ScheduleTrayUpdate();
@@ -91,12 +73,15 @@ public partial class App : System.Windows.Application
 
             // 将数据库恢复与插件加载放到后台线程池执行，绝不阻塞 UI 消息泵
             await Task.Run(() => _registry.InitializeAsync());
-            ApplyTheme(_registry.Settings.Theme);
+            _monitor = new HardwareChangeMonitor(_registry.RefreshScopeAsync, ex => WriteCrashLog("DeviceWatcher", ex));
+            _monitor.Start();
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            if (_uiLoaded) ApplyTheme(_registry.Settings.Theme);
             _tray.UpdateState(_registry.Devices, _registry.Settings);
 
             if (!isSilentStart)
             {
-                _flyout.ToggleNearTray();
+                GetFlyout().ToggleNearTray();
             }
         }
         catch (Exception ex)
@@ -109,6 +94,55 @@ public partial class App : System.Windows.Application
                 MessageBoxImage.Error);
             ShutdownApplication();
         }
+    }
+
+    private bool _uiLoaded;
+    private void EnsureUi()
+    {
+        if (_uiLoaded) return;
+        Resources = new ResourceDictionary { Source = new Uri("/CellHub;component/UiResources.xaml", UriKind.Relative) };
+        ApplyTheme(_registry!.Settings.Theme);
+        _uiLoaded = true;
+    }
+
+    private FlyoutWindow GetFlyout()
+    {
+        if (_flyout is not null) return _flyout;
+        EnsureUi();
+        var window = _services!.GetRequiredService<FlyoutWindow>();
+        var vm = (FlyoutViewModel)window.DataContext;
+        vm.RequestOpenManagementTab += (_, tab) => { window.HideFlyout(); GetManagement().OpenTab(tab); };
+        vm.RequestOpenAnalyticsForGroup += (_, key) => { window.HideFlyout(); GetManagement().OpenAnalyticsForGroup(key); };
+        return _flyout = window;
+    }
+
+    private ManagementWindow GetManagement()
+    {
+        if (_management is not null) return _management;
+        EnsureUi();
+        var window = _services!.GetRequiredService<ManagementWindow>();
+        var vm = (ManagementViewModel)window.DataContext;
+        vm.ThemeApplyRequested += (_, theme) => ApplyTheme(theme);
+        window.Closed += (_, _) =>
+        {
+            vm.Release();
+            if (MainWindow == window) MainWindow = _flyout;
+            window.DataContext = null;
+            _management = null;
+        };
+        return _management = window;
+    }
+
+    private async void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != PowerModes.Resume || _registry is null) return;
+        try
+        {
+            // 等待系统恢复 USB 和蓝牙设备栈
+            await Task.Delay(2000);
+            if (!_registry.IsRefreshing) await _registry.RefreshNowAsync();
+        }
+        catch (Exception ex) { WriteCrashLog("Resume", ex); }
     }
 
     private void ScheduleTrayUpdate()
@@ -188,12 +222,13 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<IStorageService>(),
             sp.GetRequiredService<IExtensionManager>(),
             sp.GetRequiredService<INotificationService>(),
-            StartupManager.SetEnabled));
+            StartupManager.SetEnabled, HidTransport.BeginScan, hardwarePresent: HidTransport.IsPresent));
 
         sc.AddSingleton<FlyoutViewModel>();
-        sc.AddSingleton<ManagementViewModel>();
+        sc.AddSingleton<DeviceDraftCache>();
+        sc.AddTransient<ManagementViewModel>();
         sc.AddSingleton<FlyoutWindow>();
-        sc.AddSingleton<ManagementWindow>();
+        sc.AddTransient<ManagementWindow>();
 
         _services = sc.BuildServiceProvider();
     }
@@ -229,6 +264,8 @@ public partial class App : System.Windows.Application
     {
         try { _management?.ForceClose(); } catch { }
         try { _flyout?.Close(); } catch { }
+        _monitor?.Dispose();
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         try { _registry?.Dispose(); } catch { }
         try { _tray?.Dispose(); } catch { }
         try { _services?.Dispose(); } catch { }

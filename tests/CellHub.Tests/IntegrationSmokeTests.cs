@@ -66,6 +66,37 @@ public sealed class IntegrationSmokeTests
     }
 
     [Fact]
+    public async Task HidScan_ParallelLookupsShareDescriptorsOnlyWithinOneRound()
+    {
+        var hid = new HidTransport();
+        var vendors = new[] { 0x046D, 0x054C, 0x054C, 0x37D7, 0x36B0, 0x0C45, 0x0B05 };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var vendor in vendors) hid.EnumerateDevices(vendor);
+        clock.Restart();
+        for (var i = 0; i < 10; i++)
+            foreach (var vendor in vendors) hid.EnumerateDevices(vendor);
+        var baseline = clock.Elapsed.TotalMilliseconds;
+        clock.Restart();
+        for (var i = 0; i < 10; i++)
+        {
+            using var scope = HidTransport.BeginScan();
+            foreach (var vendor in vendors) hid.EnumerateDevices(vendor);
+        }
+        _output.WriteLine($"预热后 10 轮，每轮 7 次按厂商查询。独立枚举 {baseline:F1} ms，共享枚举 {clock.Elapsed.TotalMilliseconds:F1} ms");
+
+        using var round = HidTransport.BeginScan();
+        var first = hid.EnumerateDevices();
+        var second = await Task.Run(() => hid.EnumerateDevices());
+        Assert.Equal(first.Count, second.Count);
+        for (var i = 0; i < first.Count; i++) Assert.Same(first[i], second[i]);
+        using var next = HidTransport.BeginScan();
+        var newer = hid.EnumerateDevices();
+        foreach (var item in newer)
+            Assert.DoesNotContain(first, old => ReferenceEquals(old, item));
+        _output.WriteLine($"本轮共享接口数 {first.Count}");
+    }
+
+    [Fact]
     public async Task HardwareProbe_LiveLocalScan_CompletesWithoutException()
     {
         var hid = new HidTransport();

@@ -19,6 +19,14 @@ data/
 
 # 临时辅助脚本与 IDE 配置
 temporary_py/
+.dotnet-root.local
+*.bak
+*.db-journal
+.env
+.env.local
+*.pfx
+*.p12
+*.key
 .idea/
 .vscode/*.log
 *.tmp

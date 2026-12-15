@@ -110,6 +110,7 @@ public static partial class DeviceGroupingHelper
     /// </summary>
     public static string ResolveGroupKey(DeviceEntity device)
     {
+        if (device.Preference.MergeMode == MergeMode.Independent) return "single:" + device.DeviceId.ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(device.Preference.DeviceGroupId))
         {
             return "group:" + device.Preference.DeviceGroupId.Trim().ToLowerInvariant();
@@ -136,7 +137,7 @@ public static partial class DeviceGroupingHelper
     public static IReadOnlyList<MergedDeviceGroup> MergeDevices(IEnumerable<DeviceEntity> devices)
     {
         var list = devices.ToList();
-        var keyOverrides = BuildBrandReceiverAutoMatchOverrides(list);
+        var keyOverrides = BuildBrandReceiverAutoMatchOverrides(list.Where(d => d.Preference.MergeMode == MergeMode.Automatic).ToList());
         var groups = new List<MergedDeviceGroup>();
 
         foreach (var bucket in list.GroupBy(d => keyOverrides.GetValueOrDefault(d.DeviceId) ?? ResolveGroupKey(d), StringComparer.OrdinalIgnoreCase))

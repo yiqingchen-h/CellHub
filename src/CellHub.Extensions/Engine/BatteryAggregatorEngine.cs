@@ -31,8 +31,18 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
     private CancellationTokenSource? _loopCts;
     private CancellationTokenSource? _delayCts;
     private Task? _loopTask;
-    private DateTimeOffset _lastRefreshCompletedUtc = DateTimeOffset.MinValue;
-    private bool _isRefreshing;
+    private readonly Func<IDisposable>? _beginScan;
+    private readonly TimeSpan _pollTimeout;
+    private readonly Func<int, IReadOnlyCollection<int>, bool>? _hardwarePresent;
+    private readonly ConcurrentDictionary<string, string> _containers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, BatterySnapshot> _pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, BatterySnapshot> _charging = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Task<IReadOnlyList<BatterySnapshot>>> _running = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (int Count, DateTimeOffset Retry)> _failures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, BatterySnapshot> _persisted = new(StringComparer.OrdinalIgnoreCase);
+    private long _lastRefreshTicks;
+    public DateTimeOffset LastRefreshUtc => new(Interlocked.Read(ref _lastRefreshTicks), TimeSpan.Zero);
+    private volatile bool _isRefreshing;
     private bool _disposed;
 
     public AppSettings Settings { get; private set; } = new();
@@ -53,12 +63,18 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
         IStorageService storage,
         IExtensionManager extensionManager,
         INotificationService notification,
-        Action<bool>? startupSetter = null)
+        Action<bool>? startupSetter = null,
+        Func<IDisposable>? beginScan = null,
+        TimeSpan? pollTimeout = null,
+        Func<int, IReadOnlyCollection<int>, bool>? hardwarePresent = null)
     {
         _storage = storage;
         _extensionManager = extensionManager;
         _notification = notification;
         _startupSetter = startupSetter;
+        _beginScan = beginScan;
+        _hardwarePresent = hardwarePresent;
+        _pollTimeout = pollTimeout ?? TimeSpan.FromSeconds(10);
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -74,13 +90,15 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
         }
 
         // 先恢复历史记住的设备（初始标记离线，待首次轮询点亮在线设备）
+        await _storage.PruneStaleDevicesAsync(Settings.OfflineRetentionDays, cancellationToken).ConfigureAwait(false);
         var savedDevices = await _storage.LoadAllDevicesAsync(cancellationToken).ConfigureAwait(false);
         foreach (var dev in savedDevices)
         {
             _devices[dev.DeviceId] = dev;
+            if (!dev.DeviceId.Contains(":container:", StringComparison.OrdinalIgnoreCase) &&
+                dev.Metadata?.GetValueOrDefault("ContainerId") is { Length: > 0 } key)
+                _containers[dev.DeviceId] = key;
         }
-
-        await _storage.PruneStaleDevicesAsync(Settings.OfflineRetentionDays, cancellationToken).ConfigureAwait(false);
 
         // 先完成初次扩展加载与推送监听绑定，再订阅后续热重载事件，避免启动瞬间触发并发双刷竞态
         await _extensionManager.InitializeAsync(cancellationToken).ConfigureAwait(false);
@@ -91,7 +109,8 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
 
         // 后台启动首次探测与低频周期轮询
         _loopCts = new CancellationTokenSource();
-        _loopTask = Task.Run(() => RunPollingLoopAsync(_loopCts.Token), CancellationToken.None);
+        var loopToken = _loopCts.Token;
+        _loopTask = Task.Run(() => RunPollingLoopAsync(loopToken), CancellationToken.None);
     }
 
     public Task RefreshNowAsync(CancellationToken cancellationToken = default)
@@ -99,7 +118,50 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
         return RefreshInternalAsync(waitIfBusy: true, cancellationToken);
     }
 
-    private async Task RefreshInternalAsync(bool waitIfBusy, CancellationToken cancellationToken)
+    public Task RefreshScopeAsync(RefreshScope scope, CancellationToken cancellationToken = default)
+        => RefreshInternalAsync(true, cancellationToken, scope);
+
+    private static bool MatchesScope(IDeviceBatteryProvider provider, RefreshScope scope)
+    {
+        if (scope == RefreshScope.All) return true;
+        if (provider.Kind == ExtensionKind.JsonRule) return scope.HasFlag(RefreshScope.Usb);
+        if (provider.Kind != ExtensionKind.BuiltIn) return false;
+        return provider.Id switch
+        {
+            "builtin.bluetooth.standard" or "builtin.apple.airpods" => scope.HasFlag(RefreshScope.Bluetooth),
+            "builtin.logitech.hidpp" or "builtin.razer.barracudax" => scope.HasFlag(RefreshScope.Usb),
+            "builtin.xinput.xbox" => true,
+            _ => false
+        };
+    }
+
+    private bool IsPresent(IDeviceBatteryProvider provider)
+    {
+        if (_hardwarePresent is null) return true;
+        if (provider is Rules.JsonRuleDeviceProvider rule) return rule.HasHardware(_hardwarePresent);
+        return provider.Id switch
+        {
+            "builtin.logitech.hidpp" => _hardwarePresent(0x046D, Array.Empty<int>()),
+            "builtin.razer.barracudax" => _hardwarePresent(0x1532, new[] { 0x0550, 0x0552 }),
+            _ => true
+        };
+    }
+
+    // 第一个稳定容器沿用旧设备 ID，后续同型号设备使用独立后缀，保留原有历史和偏好。
+    private BatterySnapshot Identify(BatterySnapshot sample)
+    {
+        if (sample.Metadata?.GetValueOrDefault("ContainerId") is not { Length: > 0 } container)
+            return sample;
+        // 首次升级时不让已断开、仅有缓存的旧配对记录占用原 ID。
+        if (!sample.IsOnline && !_containers.ContainsKey(sample.DeviceId)) return sample;
+        var alternateId = $"{sample.DeviceId}:container:{container}";
+        if (_devices.ContainsKey(alternateId) || _savedPreferences.ContainsKey(alternateId))
+            return sample with { DeviceId = alternateId };
+        if (_containers.GetOrAdd(sample.DeviceId, container) == container) return sample;
+        return sample with { DeviceId = alternateId };
+    }
+
+    private async Task RefreshInternalAsync(bool waitIfBusy, CancellationToken cancellationToken, RefreshScope scope = RefreshScope.All)
     {
         if (_disposed) return;
 
@@ -115,37 +177,53 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
         SetRefreshing(true);
         try
         {
-            var providers = _extensionManager.ActiveProviders.ToList();
+            using var scan = _beginScan?.Invoke();
+            var providers = _extensionManager.ActiveProviders.Where(p => MatchesScope(p, scope)).ToList();
+            var diagnostics = _extensionManager.Extensions.ToDictionary(e => e.Id, e => e.Stats, StringComparer.OrdinalIgnoreCase);
+            var affected = providers.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var onlineIdsThisRound = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
             // 真并行流式刷新：每个驱动从一开始就在独立后台任务运行，单个慢驱动绝不堵住其他驱动起跑，完成一个即刻点亮一个
-            var tasks = providers.Select(p => Task.Run(async () =>
+            var tasks = providers.Select(async p =>
             {
-                var snapshots = await PollSingleProviderSafeAsync(p, cancellationToken).ConfigureAwait(false);
+                // 只对异常驱动退避，手动刷新和成功返回空列表的设备保持原有行为
+                if (!waitIfBusy && _failures.TryGetValue(p.Id, out var failure) && failure.Retry > DateTimeOffset.UtcNow)
+                    return;
+                var stats = diagnostics.GetValueOrDefault(p.Id);
+                var snapshots = await PollSingleProviderSafeAsync(p, stats, cancellationToken).ConfigureAwait(false);
                 if (snapshots.Count == 0)
                 {
                     return;
                 }
 
-                foreach (var snap in snapshots)
+                var confirm = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var raw in snapshots)
                 {
-                    if (snap.IsOnline)
-                    {
-                        onlineIdsThisRound[snap.DeviceId] = 1;
-                    }
-
+                    var snap = Identify(raw);
+                    if (snap.IsOnline) onlineIdsThisRound[snap.DeviceId] = 1;
                     await ApplySnapshotAsync(snap, cancellationToken).ConfigureAwait(false);
+                    if (snap.PrimaryPercentage == 0 && _pending.ContainsKey(snap.DeviceId))
+                        confirm.Add(snap.DeviceId);
+                }
+                // 每轮每驱动最多重查一次，避免对异常读数无限重试。
+                if (confirm.Count > 0 && p.Id != "builtin.apple.airpods")
+                {
+                    var retry = await PollSingleProviderSafeAsync(p, stats, cancellationToken).ConfigureAwait(false);
+                    foreach (var fresh in retry.Select(Identify).Where(s => confirm.Contains(s.DeviceId)))
+                        await ApplySnapshotAsync(fresh, cancellationToken).ConfigureAwait(false);
                 }
 
                 DevicesChanged?.Invoke(this, EventArgs.Empty);
-            }, cancellationToken)).ToList();
+            }).ToList();
 
             await Task.WhenAll(tasks).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // 将本轮未在线且近期没有推送更新的设备标记为离线/休眠（保留上次电量记忆）
             var pushGraceCutoff = DateTimeOffset.UtcNow.AddMinutes(-3);
             foreach (var device in _devices.Values)
             {
+                if (scope != RefreshScope.All && !affected.Contains(device.ProviderId)) continue;
                 if (onlineIdsThisRound.ContainsKey(device.DeviceId))
                 {
                     continue;
@@ -156,13 +234,17 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
                     continue;
                 }
 
+                // 一次异常不代表断开连接，连续两次异常才切换到离线
+                if (_failures.TryGetValue(device.ProviderId, out var failed) && failed.Count == 1)
+                    continue;
+
                 if (device.IsOnline)
                 {
                     device.IsOnline = false;
                 }
             }
 
-            _lastRefreshCompletedUtc = DateTimeOffset.UtcNow;
+            if (scope == RefreshScope.All) Interlocked.Exchange(ref _lastRefreshTicks, DateTimeOffset.UtcNow.UtcTicks);
             DevicesChanged?.Invoke(this, EventArgs.Empty);
         }
         finally
@@ -200,53 +282,113 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
         DevicesChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public async Task RemoveDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    public async Task ClearHistoryAsync(string deviceId, CancellationToken cancellationToken = default)
     {
-        _devices.TryRemove(deviceId, out _);
-        _lastLowBatteryNotifiedUtc.TryRemove(deviceId, out _);
-        await _storage.DeleteDeviceAsync(deviceId, cancellationToken);
+        await _storage.ClearHistoryAsync(deviceId, cancellationToken).ConfigureAwait(false);
+        _lastHistoryRecorded.TryRemove(deviceId, out _);
         DevicesChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private async Task<IReadOnlyList<BatterySnapshot>> PollSingleProviderSafeAsync(
         IDeviceBatteryProvider provider,
+        DriverStats? stats,
         CancellationToken cancellationToken)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+            if (_running.TryGetValue(provider.Id, out var previous) && !previous.IsCompleted)
+            {
+                if (_failures.TryGetValue(provider.Id, out var stalled) && stalled.Count == 1)
+                    _failures[provider.Id] = (2, stalled.Retry);
+                return Array.Empty<BatterySnapshot>();
+            }
 
-            // 使用 WaitAsync 实现真正硬超时放行：即便第三方插件或底层 IO 同步阻塞，也不会让整轮刷新与刷新按钮卡死
-            var pollTask = provider.PollAsync(timeoutCts.Token);
-            var snapshots = await pollTask.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(_pollTimeout);
+            var token = timeoutCts.Token;
+
+            // 将首次 await 前的同步代码也置于超时预算内。底层调用未退出前禁止重入。
+            if (stats is not null) stats.State = "采集中";
+            var missing = false;
+            var pollTask = Task.Run(async () =>
+            {
+                if (IsPresent(provider)) return await provider.PollAsync(token).ConfigureAwait(false);
+                missing = true;
+                return (IReadOnlyList<BatterySnapshot>)Array.Empty<BatterySnapshot>();
+            }, token);
+            _running[provider.Id] = pollTask;
+            _ = pollTask.ContinueWith(completed =>
+            {
+                _ = completed.Exception;
+                _running.TryRemove(new KeyValuePair<string, Task<IReadOnlyList<BatterySnapshot>>>(provider.Id, completed));
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            var snapshots = await pollTask.WaitAsync(token).ConfigureAwait(false);
+            _failures.TryRemove(provider.Id, out _);
+            if (missing && stats is not null) stats.State = "未接入硬件";
+            else stats?.Record(clock.Elapsed.TotalMilliseconds, true);
             _extensionManager.ReportRunResult(provider.Id, snapshots.Count, null);
             return snapshots;
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            const string msg = "采集硬超时（超过 10 秒已自动放行）";
-            _extensionManager.ReportRunResult(provider.Id, 0, msg);
-            _extensionManager.AppendLog(provider.Id, "WARN", msg);
-            return Array.Empty<BatterySnapshot>();
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            const string msg = "采集超时（超过 10 秒）";
-            _extensionManager.ReportRunResult(provider.Id, 0, msg);
-            _extensionManager.AppendLog(provider.Id, "WARN", msg);
-            return Array.Empty<BatterySnapshot>();
+            throw;
         }
         catch (Exception ex)
         {
-            _extensionManager.ReportRunResult(provider.Id, 0, ex.Message);
-            _extensionManager.AppendLog(provider.Id, "ERROR", $"采集异常：{ex.Message}");
+            stats?.Record(clock.Elapsed.TotalMilliseconds, false);
+            var count = _failures.TryGetValue(provider.Id, out var last) ? Math.Min(5, last.Count + 1) : 1;
+            var delay = Math.Min(600, Math.Clamp(Settings.PollingIntervalSeconds, 10, 3600) * (1 << (count - 1)));
+            _failures[provider.Id] = (count, DateTimeOffset.UtcNow.AddSeconds(delay));
+            var msg = ex is OperationCanceledException ? $"采集超时（{_pollTimeout.TotalSeconds} 秒）" : ex.Message;
+            _extensionManager.ReportRunResult(provider.Id, 0, msg);
+            _extensionManager.AppendLog(provider.Id, "WARN", $"采集异常：{msg}");
             return Array.Empty<BatterySnapshot>();
         }
     }
 
     private async Task ApplySnapshotAsync(BatterySnapshot snapshot, CancellationToken cancellationToken)
     {
+        // 系统可能为已断开的蓝牙设备返回旧电量，不能据此更新最后在线时间或历史。
+        if (!snapshot.IsOnline)
+        {
+            _pending.TryRemove(snapshot.DeviceId, out _);
+            _charging.TryRemove(snapshot.DeviceId, out _);
+            if (_devices.TryGetValue(snapshot.DeviceId, out var known) && snapshot.TimestampUtc >= known.LastSeenUtc)
+                known.IsOnline = false;
+            return;
+        }
+
+        if (_devices.TryGetValue(snapshot.DeviceId, out var current) && current.LastSeenUtc > snapshot.TimestampUtc)
+            return;
+
+        var id = snapshot.DeviceId;
+        if (current is { IsOnline: true } && snapshot.TimestampUtc - current.LastSeenUtc < TimeSpan.FromMinutes(5))
+        {
+            // 变化同时出现时并行确认，缓存的同一帧不算第二次采样。
+            var hold = false;
+            if (current.PrimaryPercentage is int old && snapshot.PrimaryPercentage is int next &&
+                (Math.Abs(old - next) > 30 || (old > 0 && next == 0)))
+            {
+                hold = !_pending.TryGetValue(id, out var previous) || previous.PrimaryPercentage != next ||
+                    previous.TimestampUtc >= snapshot.TimestampUtc ||
+                    snapshot.TimestampUtc - previous.TimestampUtc > TimeSpan.FromMinutes(5);
+                _pending[id] = snapshot;
+            }
+            else _pending.TryRemove(id, out _);
+
+            if (current.IsCharging != snapshot.IsAnyCharging &&
+                !snapshot.Components.Any(c => c.ChargingState == ChargingState.Full))
+            {
+                hold |= !_charging.TryGetValue(id, out var candidate) ||
+                    candidate.IsAnyCharging != snapshot.IsAnyCharging || candidate.TimestampUtc >= snapshot.TimestampUtc;
+                _charging[id] = snapshot;
+            }
+            else _charging.TryRemove(id, out _);
+            if (hold) return;
+        }
+        _pending.TryRemove(id, out _);
+        _charging.TryRemove(id, out _);
         var entity = _devices.AddOrUpdate(
             snapshot.DeviceId,
             id => new DeviceEntity
@@ -289,7 +431,16 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
                 return existing;
             });
 
-        await _storage.UpsertDeviceStateAsync(entity, cancellationToken);
+        // 实时状态留在内存，读数变化立即落盘，稳定时每五分钟持久化一次在线时间。
+        if (!_persisted.TryGetValue(entity.DeviceId, out var saved) ||
+            snapshot.TimestampUtc - saved.TimestampUtc >= TimeSpan.FromMinutes(5) ||
+            saved.RawName != snapshot.RawName || saved.Transport != snapshot.Transport ||
+            saved.VendorName != snapshot.VendorName || saved.Category != snapshot.Category ||
+            saved.ProviderId != snapshot.ProviderId || !saved.Components.SequenceEqual(snapshot.Components))
+        {
+            await _storage.UpsertDeviceStateAsync(entity, cancellationToken).ConfigureAwait(false);
+            _persisted[entity.DeviceId] = snapshot;
+        }
 
         // 节流记录历史电量点（电量变化、充电状态变化，或间隔 >= 10 分钟时记录）
         var primaryPct = entity.PrimaryPercentage;
@@ -306,8 +457,8 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
 
             if (shouldRecord)
             {
-                _lastHistoryRecorded[entity.DeviceId] = (primaryPct.Value, chargingState, snapshot.TimestampUtc);
                 await _storage.AppendHistoryPointAsync(entity.DeviceId, primaryPct.Value, chargingState, snapshot.TimestampUtc, cancellationToken);
+                _lastHistoryRecorded[entity.DeviceId] = (primaryPct.Value, chargingState, snapshot.TimestampUtc);
             }
 
             EvaluateLowBatteryAlert(entity, primaryPct.Value);
@@ -468,6 +619,10 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
         {
             return;
         }
+        catch (Exception ex)
+        {
+            _extensionManager.AppendLog("engine", "ERROR", $"首次刷新失败：{ex.Message}");
+        }
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -517,7 +672,6 @@ public sealed class BatteryAggregatorEngine : IDeviceRegistry
             provider.SnapshotPushed -= OnProviderSnapshotPushed;
         }
 
-        _pollGate.Dispose();
-        _pushRebindGate.Dispose();
+        // 在途采集仍会释放信号量，交由 GC 随引擎回收。
     }
 }

@@ -155,6 +155,9 @@ public sealed class ExtensionManager : IExtensionManager
 
             lock (_extensionMap)
             {
+                // 同一驱动热重载后保留本次运行的统计，不持久化到数据库。
+                foreach (var (id, info) in newMap)
+                    if (_extensionMap.TryGetValue(id, out var old)) info.Stats = old.Stats;
                 _extensionMap.Clear();
                 foreach (var kv in newMap)
                 {

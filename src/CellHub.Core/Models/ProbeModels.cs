@@ -5,6 +5,7 @@ namespace CellHub.Core.Models;
 /// </summary>
 public sealed record HidDeviceDescriptor
 {
+    public string? ContainerId { get; init; }
     public required string DevicePath { get; init; }
     public int VendorId { get; init; }
     public int ProductId { get; init; }
@@ -28,6 +29,7 @@ public sealed record HidDeviceDescriptor
 /// </summary>
 public sealed record BluetoothDeviceDescriptor
 {
+    public string? ContainerId { get; init; }
     public required string Id { get; init; }
     public required string Name { get; init; }
     public string Address { get; init; } = string.Empty;

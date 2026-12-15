@@ -11,8 +11,7 @@
                  WindowStartupLocation="CenterScreen"
                  WindowBackdropType="None"
                  Background="{DynamicResource M3SurfaceBrush}"
-                 ExtendsContentIntoTitleBar="True"
-                 Closing="OnWindowClosing">
+                 ExtendsContentIntoTitleBar="True">
 
     <Grid Background="{DynamicResource M3SurfaceBrush}">
         <Grid.ColumnDefinitions>
@@ -42,7 +41,7 @@
                                    FontSize="16"
                                    FontWeight="Bold"
                                    Foreground="{DynamicResource M3TextPrimaryBrush}" />
-                        <TextBlock Text="电芯中枢 · V1.1"
+                        <TextBlock Text="电芯中枢 · V1.2"
                                    FontSize="11"
                                    Foreground="{DynamicResource M3TextSecondaryBrush}" />
                     </StackPanel>
@@ -131,10 +130,11 @@
                          ShowMaximize="True"
                          ShowMinimize="True" />
 
-            <!-- ==================== 页面 0: 设备管理 ==================== -->
-            <Grid Grid.Row="1"
-                  Margin="24,6,24,20"
-                  Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=0}">
+            <ContentControl Content="{Binding}" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                <ContentControl.Resources>
+                    <DataTemplate x:Key="Page0">
+            <Grid
+                  Margin="24,6,24,20">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -251,12 +251,18 @@
                                           SelectedItem="{Binding EditCategory, Mode=TwoWay}"
                                           Margin="0,0,0,14" />
 
-                                <TextBlock Text="三模合并设备组（相同组名在托盘合并为一张卡片，留空按型号自动合并）"
+                                <TextBlock Text="通道显示方式" FontSize="12" Margin="0,0,0,6" />
+                                <ComboBox SelectedIndex="{Binding EditMergeMode, Mode=TwoWay}" Margin="0,0,0,10">
+                                    <ComboBoxItem Content="自动合并" />
+                                    <ComboBoxItem Content="指定分组" />
+                                    <ComboBoxItem Content="独立显示" />
+                                </ComboBox>
+                                <TextBlock Text="指定分组时，相同组名的通道合并为一张卡片"
                                            FontSize="12"
                                            TextWrapping="Wrap"
                                            Foreground="{DynamicResource M3TextSecondaryBrush}"
                                            Margin="0,0,0,6" />
-                                <ComboBox ItemsSource="{Binding SuggestedGroupNames}"
+                                <ComboBox IsEnabled="{Binding CanEditGroup}" ItemsSource="{Binding SuggestedGroupNames}"
                                           Text="{Binding EditDeviceGroupId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                           IsEditable="True"
                                           Margin="0,0,0,14" />
@@ -285,25 +291,25 @@
                                     <ui:ToggleSwitch HorizontalAlignment="Right" IsChecked="{Binding EditMuteFullNotification, Mode=TwoWay}" />
                                 </Grid>
 
-                                <StackPanel Orientation="Horizontal">
+                                <WrapPanel Orientation="Horizontal">
                                     <Button Content="保存设置"
                                             Style="{StaticResource M3FilledPillButton}"
                                             Margin="0,0,10,0"
                                             Command="{Binding SaveSelectedDevicePreferenceCommand}" />
-                                    <Button Content="清除记录"
+                                    <Button Content="取消编辑" Command="{Binding CancelEditCommand}" Style="{StaticResource M3TonalPillButton}" Margin="0,0,10,0" />
+                                    <Button Content="清除电量历史"
                                             Style="{StaticResource M3DangerPillButton}"
-                                            Command="{Binding DeleteSelectedDeviceCommand}" />
-                                </StackPanel>
+                                            Command="{Binding ClearSelectedHistoryCommand}" />
+                                </WrapPanel>
                             </StackPanel>
                         </ScrollViewer>
                     </Border>
                 </Grid>
             </Grid>
-
-            <!-- ==================== 页面 1: 扩展与规则 ==================== -->
-            <Grid Grid.Row="1"
-                  Margin="24,6,24,20"
-                  Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=1}">
+                    </DataTemplate>
+                    <DataTemplate x:Key="Page1">
+            <Grid
+                  Margin="24,6,24,20">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -392,7 +398,7 @@
                                                     VerticalAlignment="Center"
                                                     Margin="12,0,0,0"
                                                     Background="{DynamicResource M3CardBrush}">
-                                                <TextBlock Text="{Binding StatusText}"
+                                                <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" MaxWidth="265"
                                                            FontSize="11"
                                                            Foreground="{DynamicResource M3TextSecondaryBrush}" />
                                             </Border>
@@ -443,11 +449,10 @@
                     </DockPanel>
                 </Border>
             </Grid>
-
-            <!-- ==================== 页面 2: 设备探针 ==================== -->
-            <Grid Grid.Row="1"
-                  Margin="24,6,24,20"
-                  Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=2}">
+                    </DataTemplate>
+                    <DataTemplate x:Key="Page2">
+            <Grid
+                  Margin="24,6,24,20">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -638,12 +643,11 @@
                     </Border>
                 </Grid>
             </Grid>
-
-            <!-- ==================== 页面 3: 常规设置 ==================== -->
-            <ScrollViewer Grid.Row="1"
+                    </DataTemplate>
+                    <DataTemplate x:Key="Page3">
+            <ScrollViewer
                           Style="{StaticResource M3ThinScrollViewer}"
-                          Padding="28,8,28,28"
-                          Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=3}">
+                          Padding="28,8,28,28">
                 <StackPanel HorizontalAlignment="Stretch" MaxWidth="920">
                     <TextBlock Text="常规设置" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource M3TextPrimaryBrush}" />
                     <TextBlock Text="调整托盘数字显示、主题外观、低电量提醒与后台自动轮询节奏"
@@ -820,11 +824,10 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
-
-            <!-- ==================== 页面 4: 电量分析 (V1.1) ==================== -->
-            <Grid Grid.Row="1"
-                  Margin="28,8,28,24"
-                  Visibility="{Binding SelectedTabIndex, Converter={StaticResource IntToVis}, ConverterParameter=4}">
+                    </DataTemplate>
+                    <DataTemplate x:Key="Page4">
+            <Grid
+                  Margin="28,8,28,24">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -976,6 +979,30 @@
                     </DockPanel>
                 </Border>
             </Grid>
+                    </DataTemplate>
+                </ContentControl.Resources>
+                <ContentControl.Style>
+                    <Style TargetType="ContentControl">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding SelectedTabIndex}" Value="0">
+                                <Setter Property="ContentTemplate" Value="{StaticResource Page0}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding SelectedTabIndex}" Value="1">
+                                <Setter Property="ContentTemplate" Value="{StaticResource Page1}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding SelectedTabIndex}" Value="2">
+                                <Setter Property="ContentTemplate" Value="{StaticResource Page2}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding SelectedTabIndex}" Value="3">
+                                <Setter Property="ContentTemplate" Value="{StaticResource Page3}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding SelectedTabIndex}" Value="4">
+                                <Setter Property="ContentTemplate" Value="{StaticResource Page4}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ContentControl.Style>
+            </ContentControl>
         </Grid>
     </Grid>
 </ui:FluentWindow>

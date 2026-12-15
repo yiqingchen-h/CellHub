@@ -38,8 +38,8 @@ public interface IStorageService
     /// <summary>更新或保存单设备个性化设置</summary>
     Task SaveDevicePreferenceAsync(DevicePreference preference, CancellationToken cancellationToken = default);
 
-    /// <summary>删除指定设备的历史记忆</summary>
-    Task DeleteDeviceAsync(string deviceId, CancellationToken cancellationToken = default);
+    /// <summary>只清除电量历史，保留设备状态和个性化设置</summary>
+    Task ClearHistoryAsync(string deviceId, CancellationToken cancellationToken = default);
 
     /// <summary>追加一条电量历史采样点</summary>
     Task AppendHistoryPointAsync(string deviceId, int percentage, ChargingState chargingState, DateTimeOffset timestampUtc, CancellationToken cancellationToken = default);

@@ -41,11 +41,9 @@ public sealed partial class ExtensionItemViewModel : ObservableObject
         ExtensionKind.DotNetPlugin => ".NET 插件",
         _ => "扩展"
     };
-    public string StatusText => Info.HasError
-        ? $"异常：{Info.LastError}"
-        : (Info.IsEnabled
-            ? $"运行正常 · 已匹配 {Info.MatchedDeviceCount} 台设备"
-            : "已禁用");
+    public string StatusText => !Info.IsEnabled && !Info.HasError ? "已禁用" : Info.Stats.Summary() +
+        (Info.HasError ? $"\n异常：{Info.LastError}" : $" · 匹配 {Info.MatchedDeviceCount} 台");
+    public void UpdateStatus() => OnPropertyChanged(nameof(StatusText));
     public bool HasError => Info.HasError;
     public string? SourcePath => Info.SourcePath;
 
@@ -267,7 +265,7 @@ public sealed partial class ManagementViewModel : ObservableObject
         IExtensionManager extensions,
         IDeviceProbeService probe,
         IStorageService storage,
-        AppPaths paths)
+        AppPaths paths, DeviceDraftCache drafts)
     {
         _registry = registry;
         _extensions = extensions;
@@ -275,16 +273,25 @@ public sealed partial class ManagementViewModel : ObservableObject
         _storage = storage;
         _paths = paths;
 
-        _registry.DevicesChanged += (_, _) => ScheduleDeviceRefresh();
-        _extensions.ExtensionsChanged += (_, _) => ScheduleExtensionsRefresh();
+        _drafts = drafts;
+        _statusTimer.Tick += (_, _) =>
+        {
+            foreach (var item in ExtensionItems) item.UpdateStatus();
+        };
+        _registry.DevicesChanged += DevicesUpdated;
+        _extensions.ExtensionsChanged += ExtensionsUpdated;
 
         LoadSettingsIntoForm();
         RefreshDeviceList();
-        RefreshExtensionsList();
+        SelectedDevice = AllDevices.FirstOrDefault(d => d.DeviceId == drafts.SelectedId);
     }
+
+    // 窗口再次打开时主动加载最新数据，隐藏期间跳过列表重建
+    internal volatile bool IsWindowVisible;
 
     private void ScheduleDeviceRefresh()
     {
+        if (!IsWindowVisible) return;
         if (Interlocked.Exchange(ref _deviceRefreshQueued, 1) != 0)
         {
             return;
@@ -311,10 +318,64 @@ public sealed partial class ManagementViewModel : ObservableObject
         });
     }
 
+    private readonly System.Windows.Threading.DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DeviceDraftCache _drafts;
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _restoringSelection;
+    [ObservableProperty] private int _editMergeMode;
+    public bool CanEditGroup => EditMergeMode == 1;
+    partial void OnEditMergeModeChanged(int value) => OnPropertyChanged(nameof(CanEditGroup));
+
+    private void DevicesUpdated(object? sender, EventArgs e) => ScheduleDeviceRefresh();
+    private void ExtensionsUpdated(object? sender, EventArgs e)
+    {
+        if (IsWindowVisible && SelectedTabIndex == 1) ScheduleExtensionsRefresh();
+    }
+
+    private DeviceDraft Capture() => new(EditCustomName, EditCategory, EditIsPinned, EditIsHidden,
+        EditMuteNotification, EditMuteFullNotification, EditThresholdText, EditDeviceGroupId, EditMergeMode);
+    private DeviceDraft? _baseline;
+    private void Remember(DeviceCardViewModel? card)
+    {
+        if (card is null || _restoringSelection) return;
+        var current = Capture();
+        if (current != _baseline) _drafts.Items[card.DeviceId] = current;
+        else _drafts.Items.Remove(card.DeviceId);
+    }
+    partial void OnSelectedDeviceChanging(DeviceCardViewModel? value) => Remember(SelectedDevice);
+
+    [RelayCommand]
+    private void CancelEdit()
+    {
+        if (SelectedDevice is null) return;
+        _drafts.Items.Remove(SelectedDevice.DeviceId);
+        OnSelectedDeviceChanged(SelectedDevice);
+    }
+
+    public void Release()
+    {
+        _drafts.SelectedId = SelectedDevice?.DeviceId;
+        Remember(SelectedDevice);
+        _registry.DevicesChanged -= DevicesUpdated;
+        _extensions.ExtensionsChanged -= ExtensionsUpdated;
+        _analyticsCts?.Cancel();
+        _analyticsCts?.Dispose();
+        _analyticsCts = null;
+        _statusTimer.Stop();
+        _lifetime.Cancel();
+        _rawHidCache = Array.Empty<HidDeviceDescriptor>();
+        HidDevices.Clear();
+        BluetoothDevices.Clear();
+        ExtensionItems.Clear();
+        ExtensionLogs.Clear();
+    }
+
     partial void OnSelectedDeviceChanged(DeviceCardViewModel? value)
     {
+        if (_restoringSelection) return;
         if (value is null)
         {
+            EditMergeMode = 0;
             EditCustomName = string.Empty;
             EditCategory = DeviceCategory.Unknown;
             EditIsPinned = false;
@@ -335,10 +396,19 @@ public sealed partial class ManagementViewModel : ObservableObject
         EditMuteFullNotification = p.MuteFullBatteryNotification;
         EditThresholdText = p.LowBatteryThreshold?.ToString() ?? string.Empty;
         EditDeviceGroupId = p.DeviceGroupId ?? string.Empty;
+        EditMergeMode = (int)p.MergeMode;
+        _baseline = Capture();
+        if (_drafts.Items.TryGetValue(value.DeviceId, out var draft))
+            (EditCustomName, EditCategory, EditIsPinned, EditIsHidden, EditMuteNotification,
+                EditMuteFullNotification, EditThresholdText, EditDeviceGroupId, EditMergeMode) =
+                (draft.Name, draft.Category, draft.Pinned, draft.Hidden, draft.MuteLow,
+                draft.MuteFull, draft.Threshold, draft.Group, draft.Mode);
     }
 
     partial void OnSelectedTabIndexChanged(int value)
     {
+        _statusTimer.IsEnabled = value == 1;
+        if (value == 1) RefreshExtensionsList();
         // 首次切到“设备探针”页时自动执行一次硬件扫描，避免空列表困惑
         if (value == 2 && _rawHidCache.Count == 0 && !IsProbing)
         {
@@ -409,6 +479,25 @@ public sealed partial class ManagementViewModel : ObservableObject
         var currentSelectedId = SelectedDevice?.DeviceId;
         var globalThreshold = _registry.Settings.GlobalLowBatteryThreshold;
 
+        // 重建列表时保留同一设备的未保存输入
+        var groupText = EditDeviceGroupId;
+        _restoringSelection = currentSelectedId is not null;
+        try
+        {
+            RebuildCards(currentSelectedId, globalThreshold);
+            if (SelectedDevice is not null) EditDeviceGroupId = groupText;
+        }
+        finally
+        {
+            _restoringSelection = false;
+        }
+        if (currentSelectedId is not null && SelectedDevice is null) OnSelectedDeviceChanged(null);
+
+        RefreshAnalyticsDevices();
+    }
+
+    private void RebuildCards(string? currentSelectedId, int globalThreshold)
+    {
         AllDevices.Clear();
         var groupCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var dev in _registry.Devices)
@@ -431,7 +520,10 @@ public sealed partial class ManagementViewModel : ObservableObject
         {
             SelectedDevice = AllDevices.FirstOrDefault(d => d.DeviceId == currentSelectedId);
         }
+    }
 
+    private void RefreshAnalyticsDevices()
+    {
         // 同步刷新电量分析页的逻辑合并设备列表（刷新列表本身不触发高频查库，仅保持选中项）
         var currentGroupKey = SelectedAnalyticsDevice?.GroupKey;
         var mergedGroups = DeviceGroupingHelper.MergeDevices(_registry.Devices.Where(d => !d.Preference.IsHidden));
@@ -511,7 +603,7 @@ public sealed partial class ManagementViewModel : ObservableObject
         // 取消前一次尚未完成的分析查询，防止快速切换引发叠加卡顿
         _analyticsCts?.Cancel();
         _analyticsCts?.Dispose();
-        var cts = new CancellationTokenSource();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _analyticsCts = cts;
         var ct = cts.Token;
 
@@ -626,6 +718,12 @@ public sealed partial class ManagementViewModel : ObservableObject
             threshold = parsed;
         }
 
+        if (CanEditGroup && string.IsNullOrWhiteSpace(EditDeviceGroupId))
+        {
+            StatusMessage = "请输入分组名称。";
+            return;
+        }
+        var savedDraft = Capture();
         var pref = new DevicePreference
         {
             DeviceId = SelectedDevice.DeviceId,
@@ -637,20 +735,27 @@ public sealed partial class ManagementViewModel : ObservableObject
             MuteLowBatteryNotification = EditMuteNotification,
             MuteFullBatteryNotification = EditMuteFullNotification,
             SortOrder = SelectedDevice.Entity.Preference.SortOrder,
-            DeviceGroupId = string.IsNullOrWhiteSpace(EditDeviceGroupId) ? null : EditDeviceGroupId.Trim()
+            MergeMode = (MergeMode)EditMergeMode,
+            DeviceGroupId = !CanEditGroup || string.IsNullOrWhiteSpace(EditDeviceGroupId) ? null : EditDeviceGroupId.Trim()
         };
 
         await _registry.UpdateDevicePreferenceAsync(pref);
+        _drafts.Items.Remove(pref.DeviceId);
+        if (SelectedDevice?.DeviceId != pref.DeviceId) return;
+        _baseline = savedDraft;
         StatusMessage = $"已保存设备“{pref.CustomName ?? SelectedDevice.RawName}”的个性化与三模合并设置。";
     }
 
     [RelayCommand]
-    private async Task DeleteSelectedDeviceAsync()
+    private async Task ClearSelectedHistoryAsync()
     {
         if (SelectedDevice is null) return;
         var name = SelectedDevice.DisplayName;
         var id = SelectedDevice.DeviceId;
-        await _registry.RemoveDeviceAsync(id);
+        if (System.Windows.MessageBox.Show($"清除“{name}”的全部电量历史？别名、分组和提醒设置将保留。",
+            "清除电量历史", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning,
+            System.Windows.MessageBoxResult.No) != System.Windows.MessageBoxResult.Yes) return;
+        await _registry.ClearHistoryAsync(id);
         StatusMessage = $"已清除设备“{name}”的历史记录。";
     }
 
@@ -686,9 +791,11 @@ public sealed partial class ManagementViewModel : ObservableObject
         try
         {
             _rawHidCache = await Task.Run(() => _probe.ScanHidDevices());
+            if (_lifetime.IsCancellationRequested) return;
             ApplyHidFilter();
 
-            var bt = await _probe.ScanBluetoothDevicesAsync();
+            var bt = await _probe.ScanBluetoothDevicesAsync(_lifetime.Token);
+            if (_lifetime.IsCancellationRequested) return;
             BluetoothDevices.Clear();
             foreach (var b in bt)
             {
@@ -697,6 +804,7 @@ public sealed partial class ManagementViewModel : ObservableObject
 
             StatusMessage = $"扫描完成：发现 {_rawHidCache.Count} 个 HID 接口、{bt.Count} 个蓝牙设备。";
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         finally
         {
             IsProbing = false;
@@ -794,7 +902,7 @@ public sealed partial class ManagementViewModel : ObservableObject
                 TimeoutMs = Math.Clamp(ProbeTimeoutMs, 100, 10000)
             };
 
-            var res = await _probe.SendHidProbeAsync(req);
+            var res = await _probe.SendHidProbeAsync(req, _lifetime.Token);
             _lastProbeResult = res;
 
             if (res.Success)
@@ -808,6 +916,7 @@ public sealed partial class ManagementViewModel : ObservableObject
                 ProbeOutputText = res.Message;
             }
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         finally
         {
             IsProbing = false;

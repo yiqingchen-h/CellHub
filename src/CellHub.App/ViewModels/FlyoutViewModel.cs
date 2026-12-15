@@ -66,8 +66,12 @@ public sealed partial class FlyoutViewModel : ObservableObject
         RebuildList();
     }
 
+    // 窗口再次打开时主动加载最新数据，隐藏期间跳过列表重建
+    internal volatile bool IsWindowVisible;
+
     private void ScheduleRebuild()
     {
+        if (!IsWindowVisible) return;
         if (Interlocked.Exchange(ref _rebuildQueued, 1) != 0)
         {
             return;
@@ -164,7 +168,8 @@ public sealed partial class FlyoutViewModel : ObservableObject
     public void TriggerAutoRefreshIfStale()
     {
         var now = DateTimeOffset.UtcNow;
-        if (IsRefreshing || (now - _lastAutoRefreshUtc) < TimeSpan.FromSeconds(15))
+        if (_registry.IsRefreshing || now - _registry.LastRefreshUtc < TimeSpan.FromSeconds(15)
+            || (now - _lastAutoRefreshUtc) < TimeSpan.FromSeconds(15))
         {
             return;
         }
@@ -209,6 +214,7 @@ public sealed partial class FlyoutViewModel : ObservableObject
     private void TriggerEstimateUpdateInBackground(IReadOnlyList<MergedDeviceGroup> onlineGroups)
     {
         var now = DateTimeOffset.UtcNow;
+        onlineGroups = onlineGroups.Take(128).ToList();
         var needWork = onlineGroups.Any(g =>
             !_estimateCache.TryGetValue(g.GroupKey, out var prev) || (now - prev.ComputedUtc) >= TimeSpan.FromSeconds(45));
         if (!needWork)
@@ -229,7 +235,12 @@ public sealed partial class FlyoutViewModel : ObservableObject
                 var changed = false;
                 var ts = DateTimeOffset.UtcNow;
 
-                foreach (var g in onlineGroups)
+                var due = onlineGroups.Where(g => !_estimateCache.TryGetValue(g.GroupKey, out var old) ||
+                    ts - old.ComputedUtc >= TimeSpan.FromSeconds(45)).ToList();
+                var ids = due.SelectMany(g => g.Members).Select(m => m.DeviceId).Distinct().ToArray();
+                var points = await _storage.QueryHistoryAsync(ids, ts.AddDays(-7)).ConfigureAwait(false);
+                var lookup = points.ToLookup(p => p.DeviceId, StringComparer.OrdinalIgnoreCase);
+                foreach (var g in due)
                 {
                     if (_estimateCache.TryGetValue(g.GroupKey, out var prev) && (ts - prev.ComputedUtc) < TimeSpan.FromSeconds(45))
                     {
@@ -238,8 +249,7 @@ public sealed partial class FlyoutViewModel : ObservableObject
 
                     try
                     {
-                        var ids = g.Members.Select(m => m.DeviceId).ToList();
-                        var history = await _storage.QueryHistoryAsync(ids, ts.AddDays(-7)).ConfigureAwait(false);
+                        var history = g.Members.SelectMany(m => lookup[m.DeviceId]).OrderBy(p => p.TimestampUtc).ToList();
                         var summary = BatteryAnalyticsCalculator.Analyze(history, g.Primary.PrimaryPercentage, g.Primary.IsCharging, ts);
                         var nextText = summary.ShortEstimateText;
                         if (!string.Equals(prev.ShortText, nextText, StringComparison.Ordinal))
@@ -255,11 +265,14 @@ public sealed partial class FlyoutViewModel : ObservableObject
                     }
                 }
 
+                foreach (var key in _estimateCache.OrderByDescending(p => p.Value.ComputedUtc).Skip(128).Select(p => p.Key))
+                    _estimateCache.TryRemove(key, out _);
                 if (changed)
                 {
                     ScheduleRebuild();
                 }
             }
+            catch (Microsoft.Data.Sqlite.SqliteException) { /* 后续打开时重试 */ }
             finally
             {
                 Interlocked.Exchange(ref _estimateRunning, 0);
@@ -278,6 +291,7 @@ public sealed partial class FlyoutViewModel : ObservableObject
         MuteLowBatteryNotification = src.MuteLowBatteryNotification,
         MuteFullBatteryNotification = src.MuteFullBatteryNotification,
         SortOrder = src.SortOrder,
+        MergeMode = src.MergeMode,
         DeviceGroupId = src.DeviceGroupId
     };
 }

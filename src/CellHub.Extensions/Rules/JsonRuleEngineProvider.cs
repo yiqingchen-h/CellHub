@@ -164,6 +164,12 @@ public sealed class JsonRuleDeviceProvider : IDeviceBatteryProvider
     private readonly IHidTransport _hid;
 
     public string Id => _rule.Id;
+    public bool HasHardware(Func<int, IReadOnlyCollection<int>, bool> present)
+    {
+        if (!HexParser.TryParseNumber(_rule.Match.Vid, out var vid)) return true;
+        var ids = _rule.Match.Pids.Select(p => HexParser.TryParseNumber(p, out var id) ? id : -1).ToArray();
+        return present(vid, ids);
+    }
     public string Name => _rule.Name;
     public string Description => _rule.Description;
     public string Version => _rule.Version;
@@ -202,7 +208,7 @@ public sealed class JsonRuleDeviceProvider : IDeviceBatteryProvider
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var hwKey = $"{dev.VendorId:X4}:{dev.ProductId:X4}:{dev.DevicePath}";
+
             var packet = await QueryDeviceAsync(dev, cancellationToken);
             if (packet is null || packet.Length == 0)
             {
@@ -216,7 +222,7 @@ public sealed class JsonRuleDeviceProvider : IDeviceBatteryProvider
             }
 
             var dedupKey = $"{_rule.Id}:{dev.VendorId:X4}:{dev.ProductId:X4}";
-            if (!seenHardwareKeys.Add(dedupKey))
+            if (!seenHardwareKeys.Add(dedupKey + dev.ContainerId))
             {
                 continue;
             }
@@ -237,6 +243,7 @@ public sealed class JsonRuleDeviceProvider : IDeviceBatteryProvider
                 TimestampUtc = DateTimeOffset.UtcNow,
                 Metadata = new Dictionary<string, string>
                 {
+                    ["ContainerId"] = dev.ContainerId ?? string.Empty,
                     ["VID"] = dev.VendorIdHex,
                     ["PID"] = dev.ProductIdHex,
                     ["RuleFile"] = Path.GetFileName(SourceFilePath),

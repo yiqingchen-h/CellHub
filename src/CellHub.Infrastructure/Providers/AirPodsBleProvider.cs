@@ -122,6 +122,7 @@ public sealed class AirPodsBleProvider : IDeviceBatteryProvider
     private readonly IBluetoothTransport _bluetooth;
     private readonly Func<int> _minRssiGetter;
     private readonly ConcurrentDictionary<string, BatterySnapshot> _latestByModel = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastPush = new(StringComparer.OrdinalIgnoreCase);
     private bool _listening;
 
     public string Id => "builtin.apple.airpods";
@@ -213,7 +214,13 @@ public sealed class AirPodsBleProvider : IDeviceBatteryProvider
             Components = parsed.Components
         };
 
+        // 过滤短时间内的重复广播，电量变化立即通知，稳定时最多每分钟推送一次。
+        _latestByModel.TryGetValue(deviceId, out var last);
         _latestByModel[deviceId] = snapshot;
+        if (last is not null && _lastPush.TryGetValue(deviceId, out var pushed) &&
+            snapshot.TimestampUtc - pushed < TimeSpan.FromMinutes(1) &&
+            last.Components.SequenceEqual(snapshot.Components)) return;
+        _lastPush[deviceId] = snapshot.TimestampUtc;
         SnapshotPushed?.Invoke(this, snapshot);
     }
 

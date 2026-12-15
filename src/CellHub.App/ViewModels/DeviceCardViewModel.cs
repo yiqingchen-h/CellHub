@@ -31,7 +31,7 @@ public sealed class DeviceCardViewModel
     public bool IsHidden => Entity.Preference.IsHidden;
     public bool IsCharging => Entity.IsCharging;
     public double CardOpacity => IsOnline ? 1.0 : 0.58;
-    public string? GroupTag => string.IsNullOrWhiteSpace(Entity.Preference.DeviceGroupId) ? null : $"[组: {Entity.Preference.DeviceGroupId}]";
+    public string? GroupTag => Entity.Preference.MergeMode == MergeMode.Independent ? "独立" : string.IsNullOrWhiteSpace(Entity.Preference.DeviceGroupId) ? null : $"[组: {Entity.Preference.DeviceGroupId}]";
     public bool HasGroupTag => !string.IsNullOrWhiteSpace(GroupTag);
     public string? ShortEstimateText { get; }
     public string GroupKey => Group?.GroupKey ?? DeviceGroupingHelper.ResolveGroupKey(Entity);
@@ -76,6 +76,8 @@ public sealed class DeviceCardViewModel
                 return $"{baseText} · {Group.ChannelCount}通道({channels})";
             }
 
+            if (Group is null && Entity.Metadata?.GetValueOrDefault("ContainerId") is { Length: >= 6 } container)
+                return $"{baseText} · 设备 {container[^6..]}";
             return baseText;
         }
     }

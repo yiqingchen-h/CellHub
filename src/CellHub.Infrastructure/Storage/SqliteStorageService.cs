@@ -101,17 +101,35 @@ public sealed class SqliteStorageService : IStorageService
             cmd.CommandText = sql;
             cmd.ExecuteNonQuery();
 
-            // V1.1 轻量增量表结构迁移：为已有数据库平滑补充 mute_full_notification 列
-            try
+            cmd.CommandText = "SELECT name FROM pragma_table_info('device_preferences')";
+            var columns = new HashSet<string>();
+            using (var reader = cmd.ExecuteReader())
+                while (reader.Read()) columns.Add(reader.GetString(0));
+            if (columns.Contains("merge_mode") && columns.Contains("mute_full_notification")) return;
+
+            // 通过 SQLite 在线备份包含 WAL 的数据，再在同一事务中升级旧偏好。
+            cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM devices) OR EXISTS(SELECT 1 FROM device_preferences) OR EXISTS(SELECT 1 FROM battery_history)";
+            if (Convert.ToInt64(cmd.ExecuteScalar()) != 0)
             {
-                using var alterCmd = conn.CreateCommand();
-                alterCmd.CommandText = "ALTER TABLE device_preferences ADD COLUMN mute_full_notification INTEGER NOT NULL DEFAULT 0;";
-                alterCmd.ExecuteNonQuery();
+                var path = _paths.DatabaseFilePath + $".before-v12-{DateTime.UtcNow:yyyyMMddHHmmssfff}.bak";
+                using var backup = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+                backup.Open();
+                conn.BackupDatabase(backup);
             }
-            catch (SqliteException)
+            using var transaction = conn.BeginTransaction();
+            cmd.Transaction = transaction;
+            foreach (var column in new[] { "mute_full_notification", "merge_mode" })
             {
-                // 列已存在时忽略
+                if (columns.Contains(column)) continue;
+                cmd.CommandText = $"ALTER TABLE device_preferences ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0";
+                cmd.ExecuteNonQuery();
+                if (column == "merge_mode")
+                {
+                    cmd.CommandText = "UPDATE device_preferences SET merge_mode=1 WHERE trim(device_group_id) <> ''";
+                    cmd.ExecuteNonQuery();
+                }
             }
+            transaction.Commit();
         }, cancellationToken);
     }
 
@@ -209,7 +227,7 @@ public sealed class SqliteStorageService : IStorageService
         prefCmd.CommandText = """
             SELECT device_id, custom_name, custom_category, is_pinned, is_hidden,
                    low_battery_threshold, mute_notification, sort_order, device_group_id,
-                   mute_full_notification
+                   mute_full_notification, merge_mode
             FROM device_preferences;
             """;
 
@@ -227,6 +245,7 @@ public sealed class SqliteStorageService : IStorageService
                 MuteLowBatteryNotification = reader.GetInt32(6) != 0,
                 SortOrder = reader.GetInt32(7),
                 DeviceGroupId = reader.IsDBNull(8) ? null : reader.GetString(8),
+                MergeMode = (MergeMode)reader.GetInt32(10),
                 MuteFullBatteryNotification = reader.FieldCount > 9 && !reader.IsDBNull(9) && reader.GetInt32(9) != 0
             };
             prefMap[pref.DeviceId] = pref;
@@ -284,10 +303,10 @@ public sealed class SqliteStorageService : IStorageService
                 INSERT INTO device_preferences (
                     device_id, custom_name, custom_category, is_pinned, is_hidden,
                     low_battery_threshold, mute_notification, sort_order, device_group_id,
-                    mute_full_notification
+                    mute_full_notification, merge_mode
                 ) VALUES (
                     $id, $name, $category, $pinned, $hidden,
-                    $threshold, $mute, $sort, $groupId, $muteFull
+                    $threshold, $mute, $sort, $groupId, $muteFull, $mode
                 )
                 ON CONFLICT(device_id) DO UPDATE SET
                     custom_name = excluded.custom_name,
@@ -298,7 +317,8 @@ public sealed class SqliteStorageService : IStorageService
                     mute_notification = excluded.mute_notification,
                     sort_order = excluded.sort_order,
                     device_group_id = excluded.device_group_id,
-                    mute_full_notification = excluded.mute_full_notification;
+                    mute_full_notification = excluded.mute_full_notification,
+                    merge_mode = excluded.merge_mode;
                 """;
 
             cmd.Parameters.AddWithValue("$id", preference.DeviceId);
@@ -310,22 +330,19 @@ public sealed class SqliteStorageService : IStorageService
             cmd.Parameters.AddWithValue("$mute", preference.MuteLowBatteryNotification ? 1 : 0);
             cmd.Parameters.AddWithValue("$sort", preference.SortOrder);
             cmd.Parameters.AddWithValue("$groupId", (object?)preference.DeviceGroupId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$mode", (int)preference.MergeMode);
             cmd.Parameters.AddWithValue("$muteFull", preference.MuteFullBatteryNotification ? 1 : 0);
 
             cmd.ExecuteNonQuery();
         }, cancellationToken);
     }
 
-    public Task DeleteDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    public Task ClearHistoryAsync(string deviceId, CancellationToken cancellationToken = default)
     {
         return RunDbAsync(conn =>
         {
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                DELETE FROM devices WHERE device_id = $id;
-                DELETE FROM device_preferences WHERE device_id = $id;
-                DELETE FROM battery_history WHERE device_id = $id;
-                """;
+            cmd.CommandText = "DELETE FROM battery_history WHERE device_id = $id;";
             cmd.Parameters.AddWithValue("$id", deviceId);
             cmd.ExecuteNonQuery();
         }, cancellationToken);

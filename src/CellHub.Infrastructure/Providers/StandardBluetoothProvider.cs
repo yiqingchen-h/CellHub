@@ -48,6 +48,7 @@ public sealed class StandardBluetoothProvider : IDeviceBatteryProvider
 
             var metadata = new Dictionary<string, string>
             {
+                ["ContainerId"] = dev.ContainerId ?? string.Empty,
                 ["Channel"] = dev.Channel
             };
             if (!string.IsNullOrWhiteSpace(dev.Address))
